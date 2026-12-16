@@ -1,0 +1,440 @@
+//+------------------------------------------------------------------+
+//|                                                 Headshot_EA.mq5  |
+//|   Robô que executa os sinais do indicador Headshot exatamente    |
+//|   como ele desenha, sem nenhum filtro extra:                     |
+//|     - entra no instante em que a seta aparece;                   |
+//|     - usa a mesma entrada, o mesmo stop e o mesmo alvo;          |
+//|     - move o stop para a entrada no Alvo 1 (1:1);                |
+//|     - fecha quando a linha vira contra;                          |
+//|     - vira a mão quando o sinal contrário aparece.               |
+//|   Requer Headshot.ex5 na pasta MQL5\Indicators.                  |
+//+------------------------------------------------------------------+
+#property copyright   "Headshot"
+#property version     "2.00"
+#property description "HEADSHOT EA - opera os sinais do indicador Headshot, sem filtros extras."
+#property tester_indicator "Headshot.ex5"
+
+#include <Trade\Trade.mqh>
+
+//--- buffers do indicador
+#define HS_BUF_LINHA   0
+#define HS_BUF_COMPRA  2
+#define HS_BUF_VENDA   3
+
+//--- resultado da tentativa de entrada
+#define HS_EXECUTADO   1
+#define HS_IGNORADO    0
+#define HS_TENTAR_DNV -1
+
+//--- mesmos enums do indicador (a ordem dos valores precisa bater)
+enum ENUM_HS_MODO
+  {
+   HS_AUTO   = 0, // Automático pelo timeframe (recomendado)
+   HS_CUSTOM = 1  // Personalizado
+  };
+
+enum ENUM_HS_PERFIL
+  {
+   HS_CONSERVADOR = 0, // Conservador (menos sinais, mais filtrados)
+   HS_EQUILIBRADO = 1, // Equilibrado (recomendado)
+   HS_AGRESSIVO   = 2  // Agressivo (mais sinais, pega viradas cedo)
+  };
+
+//--- entradas
+input group "=== INDICADOR (mesmos parâmetros do Headshot) ==="
+input string          InpNomeIndicador   = "Headshot";       // Nome do indicador na pasta Indicators
+input ENUM_HS_MODO    InpModo            = HS_AUTO;          // Modo de operação
+input ENUM_HS_PERFIL  InpPerfil          = HS_EQUILIBRADO;   // Perfil dos sinais
+input int             InpAtrPeriodo      = 10;               // Período do ATR (Personalizado)
+input double          InpAtrMult         = 2.0;              // Multiplicador do ATR (Personalizado)
+input int             InpEmaPeriodo      = 50;               // EMA de tendência (Personalizado)
+input double          InpAdxMin          = 20.0;             // ADX mínimo (Personalizado)
+input int             InpIntervalo       = 5;                // Candles mínimos entre sinais (Personalizado)
+input bool            InpFiltroTendencia = true;             // Só a favor da tendência (EMA)
+input bool            InpFiltroForca     = true;             // Ignorar mercado lateral (ADX)
+input int             InpAdxPeriodo      = 14;               // Período do ADX
+input bool            InpFiltroTempoMaior= true;             // Confirmar com o tempo maior
+input ENUM_TIMEFRAMES InpTempoMaior      = PERIOD_CURRENT;   // Tempo maior (Atual = automático)
+input int             InpEmaTempoMaior   = 50;               // EMA do tempo maior
+input double          InpRR              = 2.0;              // Alvo final (vezes o stop)
+input int             InpBarrasHistorico = 5000;             // Candles de histórico do indicador
+
+input group "=== EXECUÇÃO ==="
+input bool            InpEntradaInstantanea = true;          // Entrar no instante em que a seta aparece (false = esperar o candle fechar)
+
+input group "=== TAMANHO DA POSIÇÃO ==="
+input double          InpRiscoPct        = 1.0;              // Risco por operação (% do saldo)
+input double          InpLoteFixo        = 0.0;              // Lote fixo (0 = calcular pelo risco)
+
+input group "=== GERAL ==="
+input ulong           InpMagic           = 20261112;         // Número mágico
+input int             InpDesvio          = 30;               // Desvio máximo na execução (pontos)
+
+//--- globais
+CTrade   trade;
+int      hHS  = INVALID_HANDLE;
+int      hAtr = INVALID_HANDLE;
+double   gRR  = 2.0;
+int      gIdx = 0;                 // candle que o robô lê: 0 = ao vivo, 1 = fechado
+datetime gBarraOperada = 0;        // candle cujo sinal já foi tratado
+bool     gIniciando    = true;     // ignora um sinal que já estava no gráfico ao ligar
+
+//+------------------------------------------------------------------+
+//| Mesmo período de ATR que o indicador usa                         |
+//+------------------------------------------------------------------+
+int AtrPeriodoUsado()
+  {
+   if(InpModo == HS_CUSTOM)
+      return (int)MathMax(1, InpAtrPeriodo);
+   int s = PeriodSeconds(_Period);
+   if(s <= 300)  return 10;
+   if(s <= 3600) return 14;
+   return 21;
+  }
+
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(InpRR <= 0.0)
+     {
+      Print("Headshot EA: o alvo (vezes o stop) precisa ser maior que zero.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   gRR  = InpRR;
+   gIdx = (InpEntradaInstantanea ? 0 : 1);
+
+   hHS = iCustom(_Symbol, _Period, InpNomeIndicador,
+                 InpModo, InpPerfil,
+                 InpAtrPeriodo, InpAtrMult, InpEmaPeriodo, InpAdxMin, InpIntervalo,
+                 InpFiltroTendencia, InpFiltroForca, InpAdxPeriodo,
+                 InpFiltroTempoMaior, InpTempoMaior, InpEmaTempoMaior,
+                 false,               // desenhar níveis (desligado no robô)
+                 true,                // só último sinal
+                 InpRR,
+                 15,                  // largura da caixa
+                 true,                // linha
+                 false,               // painel
+                 (color)clrLimeGreen, (color)clrRed,
+                 3,                   // tamanho da seta
+                 InpBarrasHistorico,
+                 false, false, false  // alertas desligados
+                );
+   if(hHS == INVALID_HANDLE)
+     {
+      Print("Headshot EA: não achei o indicador '", InpNomeIndicador,
+            "'. Coloque o Headshot.ex5 em MQL5\\Indicators.");
+      return INIT_FAILED;
+     }
+
+   hAtr = iATR(_Symbol, _Period, AtrPeriodoUsado());
+   if(hAtr == INVALID_HANDLE)
+     {
+      Print("Headshot EA: erro ao criar o ATR.");
+      return INIT_FAILED;
+     }
+
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(InpDesvio);
+   trade.SetTypeFillingBySymbol(_Symbol);
+
+   Print("Headshot EA ligado. Entrada ",
+         (InpEntradaInstantanea ? "no instante do sinal (candle ao vivo)."
+                                : "no fechamento do candle do sinal."));
+   return INIT_SUCCEEDED;
+  }
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+  {
+   if(hHS  != INVALID_HANDLE) IndicatorRelease(hHS);
+   if(hAtr != INVALID_HANDLE) IndicatorRelease(hAtr);
+  }
+
+//+------------------------------------------------------------------+
+//| Distância mínima que a corretora exige em relação ao preço       |
+//+------------------------------------------------------------------+
+double DistanciaMinima()
+  {
+   double stops  = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   double freeze = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
+   return MathMax(stops, freeze) * _Point;
+  }
+
+//+------------------------------------------------------------------+
+bool EhMinha()
+  {
+   return PositionGetString(POSITION_SYMBOL) == _Symbol &&
+          (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic;
+  }
+
+//+------------------------------------------------------------------+
+//| Já existe posição aberta nessa direção?                          |
+//+------------------------------------------------------------------+
+bool PosicaoNaDirecao(const int dir)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !EhMinha())
+         continue;
+      long tipo = PositionGetInteger(POSITION_TYPE);
+      if((dir ==  1 && tipo == POSITION_TYPE_BUY) ||
+         (dir == -1 && tipo == POSITION_TYPE_SELL))
+         return true;
+     }
+   return false;
+  }
+
+//+------------------------------------------------------------------+
+//| Fecha o que estiver contra a direção informada                   |
+//+------------------------------------------------------------------+
+void FecharContra(const int dir, const string motivo)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !EhMinha())
+         continue;
+      long tipo = PositionGetInteger(POSITION_TYPE);
+      bool contra = (dir ==  1 && tipo == POSITION_TYPE_SELL) ||
+                    (dir == -1 && tipo == POSITION_TYPE_BUY);
+      if(!contra)
+         continue;
+      if(trade.PositionClose(t))
+         Print("Headshot EA: posição ", t, " fechada (", motivo, ").");
+      else
+         Print("Headshot EA: não consegui fechar a posição ", t, " (", motivo,
+               "). Código ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Breakeven no Alvo 1 (1:1), igual ao texto do indicador            |
+//| Entrada do sinal recuperada de SL e TP: e = (TP + RR*SL)/(1+RR)   |
+//+------------------------------------------------------------------+
+void GerenciarBreakeven()
+  {
+   double minDist = DistanciaMinima();
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !EhMinha())
+         continue;
+
+      double abertura = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl       = PositionGetDouble(POSITION_SL);
+      double tp       = PositionGetDouble(POSITION_TP);
+      long   tipo     = PositionGetInteger(POSITION_TYPE);
+      if(sl == 0 || tp == 0)
+         continue;
+
+      double e    = (tp + gRR * sl) / (1.0 + gRR);
+      double a1   = 2.0 * e - sl;
+      double novo = NormalizeDouble(abertura, _Digits);
+
+      if(tipo == POSITION_TYPE_BUY)
+        {
+         if(sl >= abertura)
+            continue; // já protegido
+         double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+         if(bid >= a1 && bid - novo >= minDist)
+           {
+            if(trade.PositionModify(t, novo, tp))
+               Print("Headshot EA: Alvo 1 atingido, stop na entrada (", t, ").");
+            else
+               Print("Headshot EA: falha ao mover o stop para a entrada (", t,
+                     "). Código ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
+           }
+        }
+      else
+        {
+         if(sl <= abertura)
+            continue;
+         double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+         if(ask <= a1 && novo - ask >= minDist)
+           {
+            if(trade.PositionModify(t, novo, tp))
+               Print("Headshot EA: Alvo 1 atingido, stop na entrada (", t, ").");
+            else
+               Print("Headshot EA: falha ao mover o stop para a entrada (", t,
+                     "). Código ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
+           }
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
+double CalcularLote(const int dir, const double preco, const double stop)
+  {
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(step <= 0) step = 0.01;
+   int dg = (int)MathMax(0, MathCeil(-MathLog10(step)));
+
+   double lote;
+   if(InpLoteFixo > 0)
+      lote = InpLoteFixo;
+   else
+     {
+      double riscoDinheiro = AccountInfoDouble(ACCOUNT_BALANCE) * InpRiscoPct / 100.0;
+      double perda1 = 0.0;
+      ENUM_ORDER_TYPE tipo = (dir == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+      if(!OrderCalcProfit(tipo, _Symbol, 1.0, preco, stop, perda1))
+        {
+         Print("Headshot EA: erro ao calcular o risco do lote.");
+         return 0.0;
+        }
+      perda1 = MathAbs(perda1);
+      if(perda1 <= 0)
+         return 0.0;
+      lote = riscoDinheiro / perda1;
+     }
+
+   lote = MathFloor(lote / step) * step;
+   if(lote < vmin)
+     {
+      Print("Headshot EA: lote mínimo passaria do risco definido. Entrada ignorada.");
+      return 0.0;
+     }
+   if(lote > vmax)
+      lote = vmax;
+   return NormalizeDouble(lote, dg);
+  }
+
+//+------------------------------------------------------------------+
+//| Mesmo cálculo de entrada/stop/alvo do indicador (CalcularNiveis) |
+//| idx = candle do sinal (0 = ao vivo, 1 = fechado)                 |
+//+------------------------------------------------------------------+
+int AbrirOperacao(const int dir, const int idx)
+  {
+   double atr[1];
+   if(CopyBuffer(hAtr, 0, idx, 1, atr) < 1 || atr[0] <= 0.0)
+      return HS_TENTAR_DNV;
+
+   double hA = iHigh(_Symbol, _Period, idx), hB = iHigh(_Symbol, _Period, idx + 1);
+   double lA = iLow (_Symbol, _Period, idx), lB = iLow (_Symbol, _Period, idx + 1);
+   double entrada = iClose(_Symbol, _Period, idx);
+   if(entrada <= 0.0 || lA <= 0.0 || lB <= 0.0)
+      return HS_TENTAR_DNV;
+
+   double stop;
+   if(dir == 1)
+     {
+      stop = MathMin(lA, lB) - 0.3 * atr[0];
+      if(entrada - stop < atr[0])
+         stop = entrada - atr[0];
+     }
+   else
+     {
+      stop = MathMax(hA, hB) + 0.3 * atr[0];
+      if(stop - entrada < atr[0])
+         stop = entrada + atr[0];
+     }
+   double risco = MathAbs(entrada - stop);
+   double alvo  = entrada + dir * risco * gRR;
+   stop = NormalizeDouble(stop, _Digits);
+   alvo = NormalizeDouble(alvo, _Digits);
+
+   double preco = (dir == 1) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK)
+                             : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(preco <= 0.0)
+      return HS_TENTAR_DNV;
+
+   //--- o preço já passou do stop ou do alvo (gap)
+   if((dir ==  1 && (preco <= stop || preco >= alvo)) ||
+      (dir == -1 && (preco >= stop || preco <= alvo)))
+     {
+      Print("Headshot EA: preço já fora da faixa do sinal. Entrada ignorada.");
+      return HS_IGNORADO;
+     }
+
+   double minDist = DistanciaMinima();
+   if(MathAbs(preco - stop) < minDist || MathAbs(alvo - preco) < minDist)
+     {
+      Print("Headshot EA: stop ou alvo perto demais do preço para a corretora.");
+      return HS_IGNORADO;
+     }
+
+   double lote = CalcularLote(dir, preco, stop);
+   if(lote <= 0)
+      return HS_IGNORADO;
+
+   bool ok = (dir == 1) ? trade.Buy(lote, _Symbol, 0.0, stop, alvo, "Headshot")
+                        : trade.Sell(lote, _Symbol, 0.0, stop, alvo, "Headshot");
+   if(ok && (trade.ResultRetcode() == TRADE_RETCODE_DONE ||
+             trade.ResultRetcode() == TRADE_RETCODE_PLACED))
+     {
+      Print("Headshot EA: ", (dir == 1 ? "COMPRA" : "VENDA"), " ", lote,
+            " | entrada ", DoubleToString(preco, _Digits),
+            " | stop ",    DoubleToString(stop,  _Digits),
+            " | alvo ",    DoubleToString(alvo,  _Digits));
+      return HS_EXECUTADO;
+     }
+
+   Print("Headshot EA: falha na ordem. Código ", trade.ResultRetcode(),
+         " - ", trade.ResultRetcodeDescription());
+   return HS_TENTAR_DNV;
+  }
+
+//+------------------------------------------------------------------+
+void OnTick()
+  {
+   //--- 1) stop na entrada quando bate o Alvo 1 (1:1)
+   GerenciarBreakeven();
+
+   //--- espera o indicador terminar o cálculo
+   if(BarsCalculated(hHS) < Bars(_Symbol, _Period))
+      return;
+
+   double buy[1], sell[1], linha[1];
+   if(CopyBuffer(hHS, HS_BUF_COMPRA, gIdx, 1, buy)   < 1 ||
+      CopyBuffer(hHS, HS_BUF_VENDA,  gIdx, 1, sell)  < 1 ||
+      CopyBuffer(hHS, HS_BUF_LINHA,  gIdx, 1, linha) < 1)
+      return;
+
+   //--- 2) saída quando a linha vira contra (mesma regra que apaga o sinal)
+   if(linha[0] != EMPTY_VALUE && linha[0] != 0.0)
+     {
+      double c = iClose(_Symbol, _Period, gIdx);
+      if(c > 0.0)
+         FecharContra(c > linha[0] ? 1 : -1, "a linha virou contra");
+     }
+
+   //--- 3) sinal do indicador
+   int sinal = 0;
+   if(buy[0]  != EMPTY_VALUE && buy[0]  != 0.0) sinal =  1;
+   if(sell[0] != EMPTY_VALUE && sell[0] != 0.0) sinal = -1;
+
+   if(gIniciando)
+     {
+      gIniciando = false;
+      if(sinal != 0)
+        {
+         gBarraOperada = iTime(_Symbol, _Period, gIdx);
+         Print("Headshot EA: já havia sinal no gráfico quando liguei. Esse eu deixo passar.");
+        }
+     }
+
+   if(sinal == 0)
+      return;
+
+   datetime tSinal = iTime(_Symbol, _Period, gIdx);
+   if(tSinal == gBarraOperada)
+      return;                                   // esse sinal já foi tratado
+
+   //--- vira a mão se estiver posicionado do lado errado
+   FecharContra(sinal, "sinal contrário");
+
+   if(PosicaoNaDirecao(sinal))
+     {
+      gBarraOperada = tSinal;                   // já está nesse sinal
+      return;
+     }
+
+   int r = AbrirOperacao(sinal, gIdx);
+   if(r != HS_TENTAR_DNV)
+      gBarraOperada = tSinal;                   // executado ou recusado: não insiste
+  }
+//+------------------------------------------------------------------+
