@@ -1149,6 +1149,32 @@ int main(int argc, char **argv)
     ok(contarLog("virada da linha 0") == 1, "zero saidas na virada, como esperado");
    }
 
+   caso("68) o retrato da conta sai no log ao ligar");
+   {
+    zerar(); cenarioCompra();
+    g_shim.alavancagem = 25; g_shim.soCall = 100.0; g_shim.soSo = 50.0;
+    g_shim.soModo = ACCOUNT_STOPOUT_MODE_PERCENT;
+    ligar();
+    ok(contarLog("alavancagem 1:25") == 1, "registrou a alavancagem");
+    ok(contarLog("stop out 50.00%") == 1, "registrou o nivel de stop out");
+    ok(contarLog("SÍMBOLO ->") == 1, "registrou os dados do simbolo");
+   }
+
+   caso("69) stop out em dinheiro e identificado como tal");
+   {
+    zerar(); cenarioCompra();
+    g_shim.soModo = ACCOUNT_STOPOUT_MODE_MONEY; g_shim.soSo = 2000.0;
+    ligar();
+    ok(contarLog("stop out 2000.00 em dinheiro") == 1, "nao confundiu % com dinheiro");
+   }
+
+   caso("70) cada entrada registra o margin level do momento");
+   {
+    zerar(); cenarioCompra(); g_shim.margemNivel = 1082.0; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(contarLog("margin level 1082%") == 1, "margin level junto da entrada");
+   }
+
    //--------------------------------------------------------------
    std::printf("\n=============================================\n");
    std::printf("  %d verificacoes, %d falha(s)\n", g_total, g_falhas);

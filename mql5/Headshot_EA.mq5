@@ -241,6 +241,22 @@ int OnInit()
    Print("Headshot EA ligado. Entrada ",
          (InpEntradaInstantanea ? "assim que a seta aparecer (candle ao vivo, senão o fechado)."
                                 : "só com a seta no candle fechado."));
+   //--- Retrato da conta. No backtest de US30 o teste acabou em "stop out"
+   //--- com margin level de 1082%, usando 9% da margem: isso nao e falta de
+   //--- margem. Estes numeros dizem com que regras a conta trabalha.
+   double soCall = AccountInfoDouble(ACCOUNT_MARGIN_SO_CALL);
+   double soSo   = AccountInfoDouble(ACCOUNT_MARGIN_SO_SO);
+   bool   emPct  = (AccountInfoInteger(ACCOUNT_MARGIN_SO_MODE) == ACCOUNT_STOPOUT_MODE_PERCENT);
+   Print("Headshot EA: CONTA -> alavancagem 1:", AccountInfoInteger(ACCOUNT_LEVERAGE),
+         " | margin call ", DoubleToString(soCall, 2), (emPct ? "%" : " em dinheiro"),
+         " | stop out ", DoubleToString(soSo, 2), (emPct ? "%" : " em dinheiro"), ".");
+   Print("Headshot EA: SÍMBOLO -> margem inicial ",
+         DoubleToString(SymbolInfoDouble(_Symbol, SYMBOL_MARGIN_INITIAL), 2),
+         " | modo de cálculo ", SymbolInfoInteger(_Symbol, SYMBOL_TRADE_CALC_MODE),
+         " | stops level ", SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL), ".");
+   Print("Headshot EA: se o stop out da conta estiver acima do margin level ",
+         "normal das operações, nenhuma trava de margem evita o encerramento.");
+
    Print("Headshot EA: breakeven no 1:1 ", (InpBreakeven ? "LIGADO" : "desligado"),
          " | saída na virada da linha ", (InpSairNaVirada ? "LIGADA" : "desligada"),
          " | trava de margem ", (InpMargemMaxPct > 0.0
@@ -556,7 +572,9 @@ int AbrirOperacao(const int dir, const int idx)
       Print("Headshot EA: ", (dir == 1 ? "COMPRA" : "VENDA"), " ", lote,
             " | entrada ", DoubleToString(preco, _Digits),
             " | stop ",    DoubleToString(stop,  _Digits),
-            " | alvo ",    DoubleToString(alvo,  _Digits));
+            " | alvo ",    DoubleToString(alvo,  _Digits),
+            " | margin level ",
+            DoubleToString(AccountInfoDouble(ACCOUNT_MARGIN_LEVEL), 0), "%");
       return HS_EXECUTADO;
      }
 

@@ -54,7 +54,17 @@ enum ENUM_ORDER_TYPE { ORDER_TYPE_BUY = 0, ORDER_TYPE_SELL = 1 };
 
 #define ACCOUNT_BALANCE  20
 #define ACCOUNT_EQUITY   21
-#define ACCOUNT_MARGIN_FREE 22
+#define ACCOUNT_MARGIN_FREE  22
+#define ACCOUNT_MARGIN_LEVEL 23
+#define ACCOUNT_MARGIN_SO_CALL 24
+#define ACCOUNT_MARGIN_SO_SO   25
+#define ACCOUNT_LEVERAGE       26
+#define ACCOUNT_MARGIN_SO_MODE 27
+#define ACCOUNT_STOPOUT_MODE_PERCENT 0
+#define ACCOUNT_STOPOUT_MODE_MONEY   1
+#define SYMBOL_MARGIN_INITIAL  60
+#define SYMBOL_TRADE_CALC_MODE 61
+#define SYMBOL_SESSION_DEALS   62
 
 #define TRADE_RETCODE_DONE     10009
 #define TRADE_RETCODE_PLACED   10008
@@ -127,6 +137,11 @@ struct Shim
    // conta
    double balance = 10000.0, equity = 10000.0;
    double margemLivre   = 10000.0;   // ACCOUNT_MARGIN_FREE
+   double margemNivel   = 0.0;       // ACCOUNT_MARGIN_LEVEL
+   double soCall = 100.0, soSo = 50.0;
+   long   alavancagem = 100, soModo = 0;
+   double margemInicialSimbolo = 0.0;
+   long   calcMode = 0;
    double margemPorLote = 0.0;       // 0 = OrderCalcMargin falha (como MT5 faz)
 
    // corretora
@@ -152,7 +167,9 @@ struct Shim
       pos.clear(); eventos.clear(); logs.clear();
       selecionada = -1; proxTicket = 1; barsCalculadas = -1;
       balance = equity = 10000.0; recusarOrdens = false; ultimoRetcode = 0;
-      margemLivre = 10000.0; margemPorLote = 0.0;
+      margemLivre = 10000.0; margemPorLote = 0.0; margemNivel = 0.0;
+      soCall = 100.0; soSo = 50.0; alavancagem = 100; soModo = 0;
+      margemInicialSimbolo = 0.0; calcMode = 0;
       recusarModificacao = false;
       stopsLevel = freezeLevel = 0; spread = 0.0;
       periodSeconds = 300; digits = 2; point = 0.01;
@@ -223,6 +240,7 @@ inline double SymbolInfoDouble(const string &s, int prop)
       case SYMBOL_VOLUME_STEP: return g_shim.volStep;
       case SYMBOL_VOLUME_MIN:  return g_shim.volMin;
       case SYMBOL_VOLUME_MAX:  return g_shim.volMax;
+      case SYMBOL_MARGIN_INITIAL: return g_shim.margemInicialSimbolo;
      }
    return 0.0;
   }
@@ -234,6 +252,7 @@ inline long SymbolInfoInteger(const string &s, int prop)
      {
       case SYMBOL_TRADE_STOPS_LEVEL:  return g_shim.stopsLevel;
       case SYMBOL_TRADE_FREEZE_LEVEL: return g_shim.freezeLevel;
+      case SYMBOL_TRADE_CALC_MODE:    return g_shim.calcMode;
      }
    return 0;
   }
@@ -248,8 +267,18 @@ inline double AccountInfoDouble(int prop)
   {
    if(prop == ACCOUNT_BALANCE) return g_shim.balance;
    if(prop == ACCOUNT_EQUITY)  return g_shim.equity;
-   if(prop == ACCOUNT_MARGIN_FREE) return g_shim.margemLivre;
+   if(prop == ACCOUNT_MARGIN_FREE)  return g_shim.margemLivre;
+   if(prop == ACCOUNT_MARGIN_LEVEL) return g_shim.margemNivel;
+   if(prop == ACCOUNT_MARGIN_SO_CALL) return g_shim.soCall;
+   if(prop == ACCOUNT_MARGIN_SO_SO)   return g_shim.soSo;
    return 0.0;
+  }
+
+inline long AccountInfoInteger(int prop)
+  {
+   if(prop == ACCOUNT_LEVERAGE)       return g_shim.alavancagem;
+   if(prop == ACCOUNT_MARGIN_SO_MODE) return g_shim.soModo;
+   return 0;
   }
 
 inline bool OrderCalcMargin(ENUM_ORDER_TYPE type, const string &s, double vol,
