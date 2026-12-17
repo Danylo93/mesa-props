@@ -166,6 +166,8 @@ static void inputsPadrao()
    InpDesvio             = 30;
    InpMargemMaxPct       = 20.0;
    InpLoteMax            = 0.0;
+   InpBreakeven          = true;
+   InpSairNaVirada       = true;   // os testes antigos foram escritos com ela ligada
   }
 
 static bool prepararEA()
@@ -1046,6 +1048,78 @@ int main(int argc, char **argv)
     ok(!prepararEA(), "recusou teto de lote negativo");
     zerar(); cenarioCompra(); InpMargemMaxPct = 100.0;
     ok(prepararEA(), "100% e valido (usa toda a margem livre)");
+   }
+
+   //================================================================
+   // Breakeven e saida na virada viraram opcionais
+   //================================================================
+   caso("60) saida na virada desligada: a posicao segue ate o stop");
+   {
+    zerar(); cenarioCompra(); InpSairNaVirada = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu comprado");
+    // linha acima do fechamento = virou contra a compra
+    addBar(101.5, 102, 100.0, 100.5, 2.0); setLinha(1, 103.0); setLinha(0, 103.0);
+    tickPuro(100.5); tickPuro(100.0);
+    ok(g_shim.pos.size() == 1, "nao fechou na virada");
+    ok(contarLog("linha virou contra") == 0, "nem registrou a regra");
+    tickPuro(98.40);
+    ok(g_shim.contar("sltp") == 1, "so saiu no stop do indicador");
+   }
+
+   caso("61) saida na virada ligada continua fechando, como antes");
+   {
+    zerar(); cenarioCompra(); InpSairNaVirada = true; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    addBar(101.5, 102, 100.0, 100.5, 2.0); setLinha(1, 103.0); setLinha(0, 103.0);
+    tickPuro(100.5);
+    ok(g_shim.pos.empty(), "fechou na virada");
+    ok(contarLog("linha virou contra") == 1, "registrou o motivo");
+   }
+
+   caso("62) breakeven desligado: o stop nao se mexe no 1:1");
+   {
+    zerar(); cenarioCompra(); InpBreakeven = false; InpSairNaVirada = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    double sl0 = g_shim.pos[0].sl;
+    tickPuro(104.60); tickPuro(105.0);       // passou do Alvo 1 (1:1)
+    ok(g_shim.pos.size() == 1, "segue aberta");
+    perto(g_shim.pos[0].sl, sl0, 0.0001, "stop continua no lugar do indicador");
+    ok(contarLog("Alvo 1 atingido") == 0, "nao mexeu no stop");
+    tickPuro(107.70);
+    ok(g_shim.contar("sltp") == 1, "foi ate o alvo");
+   }
+
+   caso("63) breakeven ligado continua subindo o stop, como antes");
+   {
+    zerar(); cenarioCompra(); InpBreakeven = true; InpSairNaVirada = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    tickPuro(104.60);
+    perto(g_shim.pos[0].sl, 101.5, 0.0001, "stop foi para a entrada");
+    ok(contarLog("Alvo 1 atingido") == 1, "registrou");
+   }
+
+   caso("64) com os dois desligados o robo so faz entrada, stop e alvo");
+   {
+    zerar(); cenarioCompra(); InpBreakeven = false; InpSairNaVirada = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    double sl0 = g_shim.pos[0].sl, tp0 = g_shim.pos[0].tp;
+    addBar(101.5, 106, 101, 105.0, 2.0); setLinha(1, 110.0); setLinha(0, 110.0);
+    tickPuro(105.0); tickPuro(106.0); tickPuro(104.0);
+    ok(g_shim.pos.size() == 1, "nada fechou a posicao no meio");
+    perto(g_shim.pos[0].sl, sl0, 0.0001, "stop intocado");
+    perto(g_shim.pos[0].tp, tp0, 0.0001, "alvo intocado");
+    ok(contarLog("modify") == 0, "nenhuma modificacao enviada");
+   }
+
+   caso("65) virar a mao no sinal contrario vale mesmo com tudo desligado");
+   {
+    zerar(); cenarioCompra(); InpBreakeven = false; InpSairNaVirada = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "comprado");
+    addBar(101.5, 103, 101, 102.0, 2.0); setSinal(0, -1, 104.0); tickPuro(102.0);
+    ok(contarLog("sinal contr") == 1, "fechou a compra no sinal de venda");
+    ok(g_shim.pos.size() == 1 && g_shim.pos[0].type == POSITION_TYPE_SELL, "virou vendido");
    }
 
    //--------------------------------------------------------------

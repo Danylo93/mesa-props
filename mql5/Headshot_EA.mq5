@@ -62,6 +62,8 @@ input int             InpBarrasHistorico = 5000;             // Candles de hist�
 
 input group "=== EXECUÇÃO ==="
 input bool            InpEntradaInstantanea = true;          // Entrar no instante em que a seta aparece (false = esperar o candle fechar)
+input bool            InpBreakeven          = true;          // Subir o stop para a entrada no Alvo 1 (1:1), como o indicador escreve
+input bool            InpSairNaVirada       = false;         // Fechar quando a linha virar contra (o indicador NÃO tem essa regra)
 input bool            InpDiagnostico        = true;          // Relatar no log o que o indicador está devolvendo
 
 input group "=== BUFFERS DO INDICADOR ==="
@@ -231,6 +233,10 @@ int OnInit()
    Print("Headshot EA ligado. Entrada ",
          (InpEntradaInstantanea ? "assim que a seta aparecer (candle ao vivo, senão o fechado)."
                                 : "só com a seta no candle fechado."));
+   Print("Headshot EA: breakeven no 1:1 ", (InpBreakeven ? "LIGADO" : "desligado"),
+         " | saída na virada da linha ", (InpSairNaVirada ? "LIGADA" : "desligada"),
+         " | trava de margem ", (InpMargemMaxPct > 0.0
+            ? DoubleToString(InpMargemMaxPct, 0) + "% da livre" : "desligada"), ".");
    return INIT_SUCCEEDED;
   }
 
@@ -665,7 +671,8 @@ void Diagnostico(const string quando)
 void OnTick()
   {
    //--- 1) stop na entrada quando bate o Alvo 1 (1:1)
-   GerenciarBreakeven();
+   if(InpBreakeven)
+      GerenciarBreakeven();
 
    //--- Nada de travar por BarsCalculated. Um indicador que devolve 0 em
    //--- OnCalculate deixa BarsCalculated em 0 para sempre, mesmo rodando e
@@ -744,8 +751,11 @@ void OnTick()
       Diagnostico("na primeira leitura boa");
      }
 
-   //--- 2) saída quando a linha vira contra (mesma regra que apaga o sinal)
-   if(shiftLinha >= 0)
+   //--- 2) saída quando a linha vira contra.
+   //--- Isso NÃO vem do indicador: ele desenha entrada, stop e alvo, e só.
+   //--- A regra fecha a operação no meio do caminho, longe do stop, e no
+   //--- teste de US30 custou caro. Por isso vem desligada de fábrica.
+   if(InpSairNaVirada && shiftLinha >= 0)
      {
       double c = iClose(_Symbol, _Period, shiftLinha);
       if(c > 0.0)
