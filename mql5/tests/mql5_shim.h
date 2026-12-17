@@ -131,6 +131,7 @@ struct Shim
    int    selecionada = -1;
    ulong  proxTicket  = 1;
    int    atrPeriodoPedido = 0;
+   int    paramsIndicador  = -1;   // quantos parametros extras o iCustom recebeu
    string nomeIndicadorPedido;
    bool   recusarOrdens = false;       // simula recusa de ordem nova
    bool   recusarModificacao = false;  // simula recusa do PositionModify
@@ -152,7 +153,7 @@ struct Shim
       stopsLevel = freezeLevel = 0; spread = 0.0;
       periodSeconds = 300; digits = 2; point = 0.01;
       volStep = 0.01; volMin = 0.01; volMax = 100.0; contrato = 100.0;
-      bid = ask = 0.0; atrPeriodoPedido = 0; nomeIndicadorPedido = "";
+      bid = ask = 0.0; atrPeriodoPedido = 0; nomeIndicadorPedido = ""; paramsIndicador = -1;
      }
 
    int  idx(int shift) const { return (int)bars.size() - 1 - shift; }   // série -> cronológico
@@ -265,6 +266,7 @@ int iCustom(const string &s, ENUM_TIMEFRAMES tf, const string &nome, A... a)
   {
    (void)s; (void)tf;
    g_shim.nomeIndicadorPedido = nome;
+   g_shim.paramsIndicador = (int)sizeof...(A);
    return (nome == "Headshot") ? HANDLE_HS : INVALID_HANDLE;
   }
 

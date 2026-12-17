@@ -43,6 +43,7 @@ enum ENUM_HS_PERFIL
 //--- entradas
 input group "=== INDICADOR (mesmos parâmetros do Headshot) ==="
 input string          InpNomeIndicador   = "Headshot";       // Nome do indicador na pasta Indicators
+input bool            InpPadroesDoIndicador = true;        // Usar os padrões do próprio indicador (ignora os parâmetros abaixo)
 input ENUM_HS_MODO    InpModo            = HS_AUTO;          // Modo de operação
 input ENUM_HS_PERFIL  InpPerfil          = HS_EQUILIBRADO;   // Perfil dos sinais
 input int             InpAtrPeriodo      = 10;               // Período do ATR (Personalizado)
@@ -97,7 +98,7 @@ double   gDiagBuf[5000];           // área de leitura do diagnóstico
 //+------------------------------------------------------------------+
 int AtrPeriodoUsado()
   {
-   if(InpModo == HS_CUSTOM)
+   if(!InpPadroesDoIndicador && InpModo == HS_CUSTOM)
       return (int)MathMax(1, InpAtrPeriodo);
    int s = PeriodSeconds(_Period);
    if(s <= 300)  return 10;
@@ -143,7 +144,15 @@ int OnInit()
    gSinaisVistos     = 0;
    gEntradas         = 0;
 
-   hHS = iCustom(_Symbol, _Period, InpNomeIndicador,
+   //--- Passar a lista de parâmetros só funciona se a ORDEM bater exatamente
+   //--- com a lista de inputs do Headshot. Se não bater, o indicador roda com
+   //--- os valores nos lugares errados e os sinais saem errados ou não saem.
+   //--- Com InpPadroesDoIndicador o robô não passa nada e o indicador usa os
+   //--- próprios padrões, que é o que ele desenha no gráfico.
+   if(InpPadroesDoIndicador)
+      hHS = iCustom(_Symbol, _Period, InpNomeIndicador);
+   else
+      hHS = iCustom(_Symbol, _Period, InpNomeIndicador,
                  InpModo, InpPerfil,
                  InpAtrPeriodo, InpAtrMult, InpEmaPeriodo, InpAdxMin, InpIntervalo,
                  InpFiltroTendencia, InpFiltroForca, InpAdxPeriodo,
@@ -177,6 +186,9 @@ int OnInit()
    trade.SetDeviationInPoints(InpDesvio);
    trade.SetTypeFillingBySymbol(_Symbol);
 
+   Print("Headshot EA: indicador rodando com ",
+         (InpPadroesDoIndicador ? "os padrões dele (nenhum parâmetro passado)."
+                                : "os parâmetros do robô (a ordem precisa bater!)."));
    Print("Headshot EA ligado. Entrada ",
          (InpEntradaInstantanea ? "no instante do sinal (candle ao vivo)."
                                 : "no fechamento do candle do sinal."));

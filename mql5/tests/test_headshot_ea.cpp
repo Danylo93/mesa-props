@@ -118,6 +118,7 @@ static void tickVivo(double preco)
 static void inputsPadrao()
   {
    InpNomeIndicador      = "Headshot";
+   InpPadroesDoIndicador = false;
    InpModo               = HS_AUTO;
    InpPerfil             = HS_EQUILIBRADO;
    InpAtrPeriodo         = 10;
@@ -748,6 +749,33 @@ int main(int argc, char **argv)
     OnDeinit(0);
     ok(contarLog("Sinais vistos: 2") >= 1, "contou os 2 sinais");
     ok(contarLog("entradas: 2") >= 1, "contou as 2 entradas");
+   }
+
+   caso("38) padroes do indicador: nenhum parametro vai no iCustom");
+   {
+    zerar(); cenarioCompra(); InpPadroesDoIndicador = true;
+    ok(prepararEA(), "inicializou");
+    ok(g_shim.paramsIndicador == 0, "iCustom chamado so com simbolo, periodo e nome");
+    ok(contarLog("padr") >= 1, "o log diz em que modo o indicador esta rodando");
+   }
+
+   caso("39) modo manual: os 26 parametros continuam indo na ordem");
+   {
+    zerar(); cenarioCompra(); InpPadroesDoIndicador = false;
+    ok(prepararEA(), "inicializou");
+    ok(g_shim.paramsIndicador == 26, "26 parametros passados ao indicador");
+   }
+
+   caso("40) com os padroes do indicador, o ATR segue a regra automatica");
+   {
+    zerar(); g_shim.periodSeconds = 900; cenarioCompra();
+    InpPadroesDoIndicador = true; InpModo = HS_CUSTOM; InpAtrPeriodo = 7;
+    prepararEA();
+    ok(g_shim.atrPeriodoPedido == 14, "M15 -> ATR 14, nao o 7 do personalizado");
+    zerar(); g_shim.periodSeconds = 900; cenarioCompra();
+    InpPadroesDoIndicador = false; InpModo = HS_CUSTOM; InpAtrPeriodo = 7;
+    prepararEA();
+    ok(g_shim.atrPeriodoPedido == 7, "no modo manual o personalizado vale");
    }
 
    //--------------------------------------------------------------
