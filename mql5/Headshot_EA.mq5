@@ -95,6 +95,10 @@ int      gBufCompra = HS_BUF_COMPRA;
 int      gBufVenda  = HS_BUF_VENDA;
 bool     gBuffersOk     = false;   // já descobriu os buffers
 datetime gTentouDetectar = 0;      // última barra em que tentou descobrir
+int      gTentativasBuf  = 0;      // quantas vezes tentou descobrir
+bool     gAvisouBuffers  = false;  // já desistiu de descobrir sozinho
+
+#define HS_MAX_DETECCOES 50        // depois disso avisa que não conseguiu
 bool     gDiagInicio      = false; // diagnóstico do primeiro tick
 bool     gDiagLeitura     = false; // diagnóstico da primeira leitura boa
 int      gSinaisVistos    = 0;     // contadores do resumo final
@@ -157,6 +161,8 @@ int OnInit()
    gBufVenda       = InpBufVenda;
    gBuffersOk      = false;
    gTentouDetectar = 0;
+   gTentativasBuf  = 0;
+   gAvisouBuffers  = false;
    gSinaisVistos     = 0;
    gEntradas         = 0;
 
@@ -488,9 +494,15 @@ bool DetectarBuffers()
    if(n < 50)
       return false;
 
-   int cheios[HS_DIAG_BUFFERS], abaixo[HS_DIAG_BUFFERS], acima[HS_DIAG_BUFFERS];
+   int cheios[HS_DIAG_BUFFERS];
+   int abaixo[HS_DIAG_BUFFERS];
+   int acima[HS_DIAG_BUFFERS];
    for(int b = 0; b < HS_DIAG_BUFFERS; b++)
-     { cheios[b] = 0; abaixo[b] = 0; acima[b] = 0; }
+     {
+      cheios[b] = 0;
+      abaixo[b] = 0;
+      acima[b]  = 0;
+     }
 
    for(int b = 0; b < HS_DIAG_BUFFERS; b++)
      {
@@ -616,6 +628,17 @@ void OnTick()
         {
          gTentouDetectar = tb;
          gBuffersOk = DetectarBuffers();
+         if(!gBuffersOk)
+           {
+            gTentativasBuf++;
+            if(gTentativasBuf >= HS_MAX_DETECCOES && !gAvisouBuffers)
+              {
+               gAvisouBuffers = true;
+               Print("Headshot EA: não consegui identificar os buffers sozinho em ",
+                     gTentativasBuf, " candles. Veja o diagnóstico no começo do log, ",
+                     "desligue o InpBufferAuto e informe os números na mão.");
+              }
+           }
         }
      }
 

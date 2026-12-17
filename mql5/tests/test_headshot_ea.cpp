@@ -886,6 +886,22 @@ int main(int argc, char **argv)
     ok(g_shim.contar("open") == 1, "e continua operando normalmente");
    }
 
+   caso("46) deteccao que nunca conclui acaba avisando, uma vez so");
+   {
+    zerar(); g_shim.periodSeconds = 900;
+    for(int k = 0; k < 300; k++) addBar(100, 101, 99, 100.0, 2.0);
+    // indicador sem buffer nenhum preenchido: nao da para classificar nada
+    for(int b = 0; b < 8; b++) g_shim.bufExtra[b].assign(g_shim.bars.size(), EMPTY_VALUE);
+    prepararEA();
+    for(int k = 0; k < 60; k++)
+      { addBar(100, 101, 99, 100.0, 2.0);
+        g_shim.bufExtra[0].push_back(EMPTY_VALUE);
+        for(int b = 1; b < 8; b++) g_shim.bufExtra[b].push_back(EMPTY_VALUE);
+        tickPuro(100.0); }
+    ok(contarLog("identificar os buffers") == 1, "avisou uma vez depois de insistir");
+    ok(gBufLinha == 0 && gBufCompra == 2 && gBufVenda == 3, "seguiu com os inputs");
+   }
+
    //--------------------------------------------------------------
    std::printf("\n=============================================\n");
    std::printf("  %d verificacoes, %d falha(s)\n", g_total, g_falhas);
