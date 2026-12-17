@@ -798,8 +798,8 @@ int main(int argc, char **argv)
     addBar(101.5, 102, 95, 96.0, 2.0);
     setSinal(0, -1, 99.0); tickPuro(96.0);
     OnDeinit(0);
-    ok(contarLog("Sinais vistos: 2") >= 1, "contou os 2 sinais");
-    ok(contarLog("entradas: 2") >= 1, "contou as 2 entradas");
+    ok(contarLog("sinais vistos 2") >= 1, "contou os 2 sinais");
+    ok(contarLog("entradas 2") >= 1, "contou as 2 entradas");
    }
 
    caso("38) padroes do indicador: nenhum parametro vai no iCustom");
@@ -1120,6 +1120,33 @@ int main(int argc, char **argv)
     addBar(101.5, 103, 101, 102.0, 2.0); setSinal(0, -1, 104.0); tickPuro(102.0);
     ok(contarLog("sinal contr") == 1, "fechou a compra no sinal de venda");
     ok(g_shim.pos.size() == 1 && g_shim.pos[0].type == POSITION_TYPE_SELL, "virou vendido");
+   }
+
+   caso("66) o resumo final conta cada regra separadamente");
+   {
+    zerar(); cenarioCompra(); InpSairNaVirada = true; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    tickPuro(104.60);                        // breakeven
+    addBar(101.5, 105, 101, 104.0, 2.0); setLinha(1, 106.0); setLinha(0, 106.0);
+    tickPuro(104.0);                         // virada da linha
+    OnDeinit(0);
+    ok(contarLog("RESUMO") == 1, "imprimiu o resumo");
+    ok(contarLog("breakevens acionados 1") == 1, "contou o breakeven");
+    ok(contarLog("virada da linha 1") == 1, "contou a saida na virada");
+    ok(contarLog("breakeven LIGADO") == 1, "registrou a configuracao usada");
+   }
+
+   caso("67) o resumo conta o corte de margem e o sinal contrario");
+   {
+    zerar(); cenarioCompra(); InpSairNaVirada = false;
+    g_shim.margemPorLote = 2000.0; g_shim.margemLivre = 1000.0;
+    ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    addBar(101.5, 103, 101, 102.0, 2.0); setSinal(0, -1, 104.0); tickPuro(102.0);
+    OnDeinit(0);
+    ok(contarLog("cortados pela margem 2") == 1, "contou os dois cortes");
+    ok(contarLog("sinal contrário 1") == 1, "contou a virada de mao");
+    ok(contarLog("virada da linha 0") == 1, "zero saidas na virada, como esperado");
    }
 
    //--------------------------------------------------------------

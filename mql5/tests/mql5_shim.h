@@ -238,6 +238,12 @@ inline long SymbolInfoInteger(const string &s, int prop)
    return 0;
   }
 
+inline int StringFind(const string &s, const string &sub, int start = 0)
+  {
+   size_t r = s.find(sub, (size_t)start);
+   return (r == string::npos) ? -1 : (int)r;
+  }
+
 inline double AccountInfoDouble(int prop)
   {
    if(prop == ACCOUNT_BALANCE) return g_shim.balance;

@@ -109,6 +109,10 @@ bool     gDiagInicio      = false; // diagnóstico do primeiro tick
 bool     gDiagLeitura     = false; // diagnóstico da primeira leitura boa
 int      gSinaisVistos    = 0;     // contadores do resumo final
 int      gEntradas        = 0;
+int      gFechouVirada    = 0;     // posições fechadas pela virada da linha
+int      gFechouContrario = 0;     // posições fechadas por sinal contrário
+int      gBreakevens      = 0;     // vezes que o stop subiu para a entrada
+int      gCortesMargem    = 0;     // entradas com lote cortado pela margem
 double   gDiagBuf[5000];           // área de leitura do diagnóstico
 
 #define HS_MAX_TENTATIVAS 5        // depois disso o robô desiste do sinal
@@ -184,6 +188,10 @@ int OnInit()
    gAvisouBuffers  = false;
    gSinaisVistos     = 0;
    gEntradas         = 0;
+   gFechouVirada     = 0;
+   gFechouContrario  = 0;
+   gBreakevens       = 0;
+   gCortesMargem     = 0;
 
    //--- Passar a lista de parâmetros só funciona se a ORDEM bater exatamente
    //--- com a lista de inputs do Headshot. Se não bater, o indicador roda com
@@ -243,8 +251,16 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
-   Print("Headshot EA: fim. Sinais vistos: ", gSinaisVistos,
-         " | entradas: ", gEntradas, ".");
+   Print("Headshot EA: ===== RESUMO =====");
+   Print("Headshot EA: sinais vistos ", gSinaisVistos, " | entradas ", gEntradas,
+         " | lotes cortados pela margem ", gCortesMargem, ".");
+   Print("Headshot EA: breakevens acionados ", gBreakevens,
+         " | fechadas na virada da linha ", gFechouVirada,
+         " | fechadas por sinal contrário ", gFechouContrario, ".");
+   Print("Headshot EA: as demais saíram no stop ou no alvo do indicador.");
+   Print("Headshot EA: configuração -> breakeven ", (InpBreakeven ? "LIGADO" : "desligado"),
+         ", saída na virada ", (InpSairNaVirada ? "LIGADA" : "desligada"),
+         ", margem ", DoubleToString(InpMargemMaxPct, 0), "%.");
    if(hHS  != INVALID_HANDLE) IndicatorRelease(hHS);
    if(hAtr != INVALID_HANDLE) IndicatorRelease(hAtr);
   }
@@ -311,7 +327,11 @@ void FecharContra(const int dir, const string motivo)
       if(!contra)
          continue;
       if(trade.PositionClose(t))
+        {
+         if(StringFind(motivo, "linha") >= 0) gFechouVirada++;
+         else                                 gFechouContrario++;
          Print("Headshot EA: posição ", t, " fechada (", motivo, ").");
+        }
       else
          Print("Headshot EA: não consegui fechar a posição ", t, " (", motivo,
                "). Código ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
@@ -358,7 +378,8 @@ void GerenciarBreakeven()
          if(bid >= a1 && bid - novo >= minDist)
            {
             if(trade.PositionModify(t, novo, tp))
-               Print("Headshot EA: Alvo 1 atingido, stop na entrada (", t, ").");
+              { gBreakevens++;
+                Print("Headshot EA: Alvo 1 atingido, stop na entrada (", t, ")."); }
             else
                Print("Headshot EA: falha ao mover o stop para a entrada (", t,
                      "). Código ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
@@ -372,7 +393,8 @@ void GerenciarBreakeven()
          if(ask <= a1 && novo - ask >= minDist)
            {
             if(trade.PositionModify(t, novo, tp))
-               Print("Headshot EA: Alvo 1 atingido, stop na entrada (", t, ").");
+              { gBreakevens++;
+                Print("Headshot EA: Alvo 1 atingido, stop na entrada (", t, ")."); }
             else
                Print("Headshot EA: falha ao mover o stop para a entrada (", t,
                      "). Código ", trade.ResultRetcode(), " - ", trade.ResultRetcodeDescription());
@@ -433,6 +455,7 @@ double CalcularLote(const int dir, const double preco, const double stop)
          double loteM = teto / m1;
          if(loteM < lote)
            {
+            gCortesMargem++;
             Print("Headshot EA: margem limita o lote. Pedido ", DoubleToString(lote, dg),
                   " (margem ", DoubleToString(lote * m1, 2), "), permitido ",
                   DoubleToString(loteM, dg), " (", DoubleToString(InpMargemMaxPct, 0),
