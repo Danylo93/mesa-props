@@ -42,6 +42,7 @@ enum ENUM_HS_PERFIL
 
 //--- entradas
 input group "=== INDICADOR (mesmos parâmetros do Headshot) ==="
+input bool            InpModoSimples     = true;             // MODO SIMPLES: entra no sinal, usa o stop e o Alvo 1 do indicador, e nada mais
 input string          InpNomeIndicador   = "Headshot";       // Nome do indicador na pasta Indicators
 input bool            InpPadroesDoIndicador = true;        // Usar os padrões do próprio indicador (ignora os parâmetros abaixo)
 input ENUM_HS_MODO    InpModo            = HS_AUTO;          // Modo de operação
@@ -87,6 +88,8 @@ CTrade   trade;
 int      hHS  = INVALID_HANDLE;
 int      hAtr = INVALID_HANDLE;
 double   gRR  = 2.0;
+bool     gBreakeven     = false;   // valem estes, não os inputs: o modo
+bool     gSairNaVirada  = false;   // simples manda neles
 int      gIdx = 0;                 // candle que o robô lê: 0 = ao vivo, 1 = fechado
 datetime gBarraOperada = 0;        // candle cujo sinal já foi tratado
 bool     gIniciando    = true;     // ignora um sinal que já estava no gráfico ao ligar
@@ -134,7 +137,7 @@ int AtrPeriodoUsado()
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   if(InpRR <= 0.0)
+   if(!InpModoSimples && InpRR <= 0.0)
      {
       Print("Headshot EA: o alvo (vezes o stop) precisa ser maior que zero.");
       return INIT_PARAMETERS_INCORRECT;
@@ -168,7 +171,11 @@ int OnInit()
             "Do jeito que está, nenhuma entrada teria tamanho.");
       return INIT_PARAMETERS_INCORRECT;
      }
-   gRR  = InpRR;
+   //--- O modo simples manda. Um input novo nasce com o padrão do robô, e
+   //--- nao com o que ficou guardado na aba Inputs de testes anteriores.
+   gRR           = InpModoSimples ? 1.0   : InpRR;
+   gBreakeven    = InpModoSimples ? false : InpBreakeven;
+   gSairNaVirada = InpModoSimples ? false : InpSairNaVirada;
    gIdx = (InpEntradaInstantanea ? 0 : 1);
    gBarraOperada   = 0;
    gIniciando      = true;
@@ -208,7 +215,7 @@ int OnInit()
                  InpFiltroTempoMaior, InpTempoMaior, InpEmaTempoMaior,
                  false,               // desenhar níveis (desligado no robô)
                  true,                // só último sinal
-                 InpRR,
+                 gRR,
                  15,                  // largura da caixa
                  true,                // linha
                  false,               // painel
@@ -260,14 +267,18 @@ int OnInit()
    string tamanho = (InpLoteFixo > 0.0)
       ? "LOTE FIXO de " + DoubleToString(InpLoteFixo, 2) + " em toda entrada"
       : "risco de " + DoubleToString(InpRiscoPct, 2) + "% do saldo (lote varia)";
+   if(InpModoSimples)
+      Print("Headshot EA: ***** MODO SIMPLES LIGADO ***** entra no sinal, ",
+            "sai no stop ou no Alvo 1 do indicador. Breakeven, saída na virada ",
+            "e o alvo 2:1 ficam ignorados, mesmo se estiverem marcados acima.");
    Print("Headshot EA: TAMANHO -> ", tamanho, ".");
-   Print("Headshot EA: ALVO -> ", DoubleToString(InpRR, 2), "x o stop",
-         (InpRR == 1.0 ? " (Alvo 1 do indicador, o primeiro)" : ""), ".");
-   if(InpBreakeven && InpRR <= 1.0)
+   Print("Headshot EA: ALVO -> ", DoubleToString(gRR, 2), "x o stop",
+         (gRR == 1.0 ? " (Alvo 1 do indicador, o primeiro)" : ""), ".");
+   if(gBreakeven && gRR <= 1.0)
       Print("Headshot EA: com o alvo no 1:1 o breakeven não serve para nada - ",
             "ele subiria o stop no mesmo ponto em que a operação já fecha no alvo.");
-   Print("Headshot EA: breakeven no 1:1 ", (InpBreakeven ? "LIGADO" : "desligado"),
-         " | saída na virada da linha ", (InpSairNaVirada ? "LIGADA" : "desligada"),
+   Print("Headshot EA: breakeven no 1:1 ", (gBreakeven ? "LIGADO" : "desligado"),
+         " | saída na virada da linha ", (gSairNaVirada ? "LIGADA" : "desligada"),
          " | trava de margem ", (InpMargemMaxPct > 0.0
             ? DoubleToString(InpMargemMaxPct, 0) + "% da livre" : "desligada"), ".");
    return INIT_SUCCEEDED;
@@ -286,8 +297,8 @@ void OnDeinit(const int reason)
    Print("Headshot EA: tamanho usado -> ", (InpLoteFixo > 0.0
             ? "lote fixo de " + DoubleToString(InpLoteFixo, 2)
             : "risco de " + DoubleToString(InpRiscoPct, 2) + "% do saldo"), ".");
-   Print("Headshot EA: configuração -> breakeven ", (InpBreakeven ? "LIGADO" : "desligado"),
-         ", saída na virada ", (InpSairNaVirada ? "LIGADA" : "desligada"),
+   Print("Headshot EA: configuração -> breakeven ", (gBreakeven ? "LIGADO" : "desligado"),
+         ", saída na virada ", (gSairNaVirada ? "LIGADA" : "desligada"),
          ", margem ", DoubleToString(InpMargemMaxPct, 0), "%.");
    if(hHS  != INVALID_HANDLE) IndicatorRelease(hHS);
    if(hAtr != INVALID_HANDLE) IndicatorRelease(hAtr);
@@ -724,7 +735,7 @@ void Diagnostico(const string quando)
 void OnTick()
   {
    //--- 1) stop na entrada quando bate o Alvo 1 (1:1)
-   if(InpBreakeven)
+   if(gBreakeven)
       GerenciarBreakeven();
 
    //--- Nada de travar por BarsCalculated. Um indicador que devolve 0 em
@@ -808,7 +819,7 @@ void OnTick()
    //--- Isso NÃO vem do indicador: ele desenha entrada, stop e alvo, e só.
    //--- A regra fecha a operação no meio do caminho, longe do stop, e no
    //--- teste de US30 custou caro. Por isso vem desligada de fábrica.
-   if(InpSairNaVirada && shiftLinha >= 0)
+   if(gSairNaVirada && shiftLinha >= 0)
      {
       double c = iClose(_Symbol, _Period, shiftLinha);
       if(c > 0.0)

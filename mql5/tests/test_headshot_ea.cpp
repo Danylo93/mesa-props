@@ -148,6 +148,7 @@ static void setSinalEm(int bl, int bc, int bv, int shift, int dir, double linha)
 //================ preparação =======================================
 static void inputsPadrao()
   {
+   InpModoSimples        = false;  // os testes controlam cada regra na mao
    InpNomeIndicador      = "Headshot";
    InpPadroesDoIndicador = false;
    InpBufferAuto         = true;
@@ -1216,6 +1217,43 @@ int main(int argc, char **argv)
    {
     zerar(); cenarioCompra(); InpRR = 1.0; InpBreakeven = true; ligar();
     ok(contarLog("não serve para nada") == 1, "avisou a combinacao sem sentido");
+   }
+
+   caso("76) modo simples manda, mesmo com os outros campos marcados");
+   {
+    zerar(); cenarioCompra();
+    InpModoSimples = true;
+    InpRR = 2.0; InpBreakeven = true; InpSairNaVirada = true;  // tudo ligado
+    ligar();
+    ok(contarLog("MODO SIMPLES LIGADO") == 1, "anunciou o modo");
+    ok(contarLog("breakeven no 1:1 desligado") == 1, "ignorou o breakeven marcado");
+    ok(contarLog("virada da linha desligada") == 1, "ignorou a saida na virada");
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    perto(g_shim.pos[0].tp, 104.60, 0.01, "alvo no 1:1, ignorando o RR 2.0");
+    tickPuro(104.00);
+    ok(contarLog("Alvo 1 atingido") == 0, "nao mexeu no stop");
+    addBar(101.5, 105, 101, 104.0, 2.0); setLinha(1, 110.0); setLinha(0, 110.0);
+    tickPuro(104.0);
+    ok(g_shim.pos.size() == 1, "nao fechou na virada");
+   }
+
+   caso("77) modo simples desligado devolve o controle aos campos");
+   {
+    zerar(); cenarioCompra();
+    InpModoSimples = false; InpRR = 2.0; InpBreakeven = true;
+    ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    perto(g_shim.pos[0].tp, 107.70, 0.01, "voltou ao alvo 2:1");
+    tickPuro(104.60);
+    ok(contarLog("Alvo 1 atingido") == 1, "breakeven voltou a agir");
+   }
+
+   caso("78) modo simples nao exige RR valido nos campos");
+   {
+    zerar(); cenarioCompra(); InpModoSimples = true; InpRR = 0.0;
+    ok(prepararEA(), "ligou mesmo com o campo de alvo zerado");
+    zerar(); cenarioCompra(); InpModoSimples = false; InpRR = 0.0;
+    ok(!prepararEA(), "sem o modo simples, alvo zerado continua recusado");
    }
 
    //--------------------------------------------------------------
