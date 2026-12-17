@@ -164,6 +164,8 @@ static void inputsPadrao()
    InpDiagnostico        = false;
    InpMagic              = 20261112;
    InpDesvio             = 30;
+   InpMargemMaxPct       = 20.0;
+   InpLoteMax            = 0.0;
   }
 
 static bool prepararEA()
@@ -951,6 +953,99 @@ int main(int argc, char **argv)
     addBar(101.5, 103, 101, 102.0, 2.0);
     tickPuro(102.0);
     ok(g_shim.contar("open") == 1, "entrou quando o candle do sinal fechou");
+   }
+
+   //================================================================
+   // O STOP OUT REAL: risco em dinheiro nao limita margem
+   //================================================================
+   caso("51) sem margem informada o lote segue so o risco (como antes)");
+   {
+    zerar(); cenarioCompra();
+    g_shim.margemPorLote = 0.0;            // OrderCalcMargin falha
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu");
+    // risco 1% de 100000 = 1000 ; perda por lote = 3.10*100 = 310 -> 3.22
+    perto(g_shim.pos[0].volume, 0.32, 0.005, "lote pelo risco puro");
+    ok(contarLog("informa a margem") == 1, "avisou uma vez");
+   }
+
+   caso("52) margem apertada corta o lote antes de a corretora dar stop out");
+   {
+    zerar(); cenarioCompra();
+    g_shim.margemPorLote = 5000.0;         // 1 lote ocupa 5000 de margem
+    g_shim.margemLivre   = 100000.0;       // teto 20% = 20000 -> 4.00 lotes
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu mesmo assim");
+    perto(g_shim.pos[0].volume, 0.32, 0.005, "risco ja cabia na margem, nao mexeu");
+   }
+
+   caso("53) o caso do US30: stop curto pede lote que a margem nao aguenta");
+   {
+    zerar(); cenarioCompra();
+    g_shim.margemPorLote = 2000.0;         // 1 lote ocupa 2000 de margem
+    g_shim.margemLivre   = 1000.0;         // 20% de 1000 = 200 -> 0.10 lote
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu");
+    perto(g_shim.pos[0].volume, 0.10, 0.005, "lote cortado para o que a margem permite");
+    ok(contarLog("margem limita o lote") == 1, "disse que cortou e por que");
+   }
+
+   caso("54) margem tao curta que nem o lote minimo cabe: nao abre");
+   {
+    zerar(); cenarioCompra();
+    g_shim.margemPorLote = 100000.0;
+    g_shim.margemLivre   = 100.0;
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.empty(), "nao abriu nada");
+    ok(contarLog("Entrada ignorada") >= 1, "explicou que ignorou a entrada");
+   }
+
+   caso("55) trava desligada (0%) volta ao comportamento antigo");
+   {
+    zerar(); cenarioCompra();
+    InpMargemMaxPct = 0.0;
+    g_shim.margemPorLote = 100000.0; g_shim.margemLivre = 100.0;
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu sem olhar margem");
+    perto(g_shim.pos[0].volume, 0.32, 0.005, "lote inteiro pelo risco");
+   }
+
+   caso("56) a trava vale tambem para lote fixo");
+   {
+    zerar(); cenarioCompra();
+    InpLoteFixo = 10.0;
+    g_shim.margemPorLote = 1000.0; g_shim.margemLivre = 10000.0;  // teto 2000 -> 2 lotes
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu");
+    perto(g_shim.pos[0].volume, 2.00, 0.005, "lote fixo tambem respeita a margem");
+   }
+
+   caso("57) teto de lote manual");
+   {
+    zerar(); cenarioCompra(); InpLoteMax = 0.20;
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "abriu");
+    perto(g_shim.pos[0].volume, 0.20, 0.005, "cortou no teto");
+    ok(contarLog("cortado para o teto") == 1, "avisou o corte");
+   }
+
+   caso("58) teto de lote acima do calculado nao atrapalha");
+   {
+    zerar(); cenarioCompra(); InpLoteMax = 50.0;
+    ligar(); setSinal(0, 1, 97.0); tickPuro(101.5);
+    perto(g_shim.pos[0].volume, 0.32, 0.005, "manteve o lote do risco");
+   }
+
+   caso("59) parametros de margem invalidos sao recusados no OnInit");
+   {
+    zerar(); cenarioCompra(); InpMargemMaxPct = -1.0;
+    ok(!prepararEA(), "recusou margem negativa");
+    zerar(); cenarioCompra(); InpMargemMaxPct = 101.0;
+    ok(!prepararEA(), "recusou margem acima de 100%");
+    zerar(); cenarioCompra(); InpLoteMax = -1.0;
+    ok(!prepararEA(), "recusou teto de lote negativo");
+    zerar(); cenarioCompra(); InpMargemMaxPct = 100.0;
+    ok(prepararEA(), "100% e valido (usa toda a margem livre)");
    }
 
    //--------------------------------------------------------------

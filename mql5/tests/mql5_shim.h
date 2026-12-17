@@ -54,6 +54,7 @@ enum ENUM_ORDER_TYPE { ORDER_TYPE_BUY = 0, ORDER_TYPE_SELL = 1 };
 
 #define ACCOUNT_BALANCE  20
 #define ACCOUNT_EQUITY   21
+#define ACCOUNT_MARGIN_FREE 22
 
 #define TRADE_RETCODE_DONE     10009
 #define TRADE_RETCODE_PLACED   10008
@@ -125,6 +126,8 @@ struct Shim
 
    // conta
    double balance = 10000.0, equity = 10000.0;
+   double margemLivre   = 10000.0;   // ACCOUNT_MARGIN_FREE
+   double margemPorLote = 0.0;       // 0 = OrderCalcMargin falha (como MT5 faz)
 
    // corretora
    std::vector<ShimPos> pos;
@@ -149,6 +152,7 @@ struct Shim
       pos.clear(); eventos.clear(); logs.clear();
       selecionada = -1; proxTicket = 1; barsCalculadas = -1;
       balance = equity = 10000.0; recusarOrdens = false; ultimoRetcode = 0;
+      margemLivre = 10000.0; margemPorLote = 0.0;
       recusarModificacao = false;
       stopsLevel = freezeLevel = 0; spread = 0.0;
       periodSeconds = 300; digits = 2; point = 0.01;
@@ -238,7 +242,17 @@ inline double AccountInfoDouble(int prop)
   {
    if(prop == ACCOUNT_BALANCE) return g_shim.balance;
    if(prop == ACCOUNT_EQUITY)  return g_shim.equity;
+   if(prop == ACCOUNT_MARGIN_FREE) return g_shim.margemLivre;
    return 0.0;
+  }
+
+inline bool OrderCalcMargin(ENUM_ORDER_TYPE type, const string &s, double vol,
+                            double preco, double &margem)
+  {
+   (void)type; (void)s; (void)preco;
+   if(g_shim.margemPorLote <= 0.0) return false;   // corretora nao informou
+   margem = vol * g_shim.margemPorLote;
+   return true;
   }
 
 inline bool OrderCalcProfit(ENUM_ORDER_TYPE type, const string &s, double vol,

@@ -73,6 +73,8 @@ input int             InpBufVenda    = 3;                    // Buffer das setas
 input group "=== TAMANHO DA POSIÇÃO ==="
 input double          InpRiscoPct        = 1.0;              // Risco por operação (% do saldo)
 input double          InpLoteFixo        = 0.0;              // Lote fixo (0 = calcular pelo risco)
+input double          InpMargemMaxPct    = 20.0;             // Máximo da margem livre numa operação (%) | 0 = sem trava
+input double          InpLoteMax         = 0.0;              // Teto de lote (0 = só o limite da corretora)
 
 input group "=== GERAL ==="
 input ulong           InpMagic           = 20261112;         // Número mágico
@@ -90,6 +92,7 @@ datetime gBarraTentativa = 0;      // candle das tentativas de envio abaixo
 int      gTentativas     = 0;      // quantas vezes a corretora já recusou esse sinal
 
 bool     gAvisouLeitura    = false; // já avisou que não consegue ler os buffers
+bool     gAvisouMargem     = false; // já avisou que a corretora não informa margem
 bool     gAvisouOnde      = false; // já disse em que candle o indicador marca
 int      gBufLinha  = HS_BUF_LINHA; // buffers em uso (podem ser descobertos)
 int      gBufCompra = HS_BUF_COMPRA;
@@ -142,6 +145,17 @@ int OnInit()
             "slippage sem limite nenhum).");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpMargemMaxPct < 0.0 || InpMargemMaxPct > 100.0)
+     {
+      Print("Headshot EA: a trava de margem tem de ficar entre 0 e 100%. ",
+            "0 desliga a trava, 20 é um valor sensato.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpLoteMax < 0.0)
+     {
+      Print("Headshot EA: o teto de lote não pode ser negativo (0 = sem teto).");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    if(InpLoteFixo <= 0.0 && InpRiscoPct <= 0.0)
      {
       Print("Headshot EA: defina o risco por operação (%) ou um lote fixo. ",
@@ -155,6 +169,7 @@ int OnInit()
    gBarraTentativa = 0;
    gTentativas     = 0;
    gAvisouLeitura    = false;
+   gAvisouMargem     = false;
    gAvisouOnde       = false;
    gDiagInicio       = false;
    gDiagLeitura      = false;
@@ -369,6 +384,8 @@ double CalcularLote(const int dir, const double preco, const double stop)
    if(step <= 0) step = 0.01;
    int dg = (int)MathMax(0, MathCeil(-MathLog10(step)));
 
+   ENUM_ORDER_TYPE tipo = (dir == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+
    double lote;
    bool   fixo = (InpLoteFixo > 0);
    if(fixo)
@@ -377,7 +394,6 @@ double CalcularLote(const int dir, const double preco, const double stop)
      {
       double riscoDinheiro = AccountInfoDouble(ACCOUNT_BALANCE) * InpRiscoPct / 100.0;
       double perda1 = 0.0;
-      ENUM_ORDER_TYPE tipo = (dir == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       if(!OrderCalcProfit(tipo, _Symbol, 1.0, preco, stop, perda1))
         {
          Print("Headshot EA: erro ao calcular o risco do lote.");
@@ -389,6 +405,44 @@ double CalcularLote(const int dir, const double preco, const double stop)
       lote = riscoDinheiro / perda1;
      }
 
+   //--- teto manual
+   if(InpLoteMax > 0.0 && lote > InpLoteMax)
+     {
+      Print("Headshot EA: lote ", DoubleToString(lote, dg), " cortado para o teto ",
+            DoubleToString(InpLoteMax, dg), ".");
+      lote = InpLoteMax;
+     }
+
+   //--- TRAVA DE MARGEM
+   //--- O risco em dinheiro não diz nada sobre margem. Stop curto em índice
+   //--- gera lote grande, e lote grande ocupa margem que a conta não tem:
+   //--- a corretora fecha tudo no stop out antes de o stop ser atingido.
+   if(InpMargemMaxPct > 0.0)
+     {
+      double m1 = 0.0;
+      if(OrderCalcMargin(tipo, _Symbol, 1.0, preco, m1) && m1 > 0.0)
+        {
+         double livre = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+         double teto  = livre * InpMargemMaxPct / 100.0;
+         double loteM = teto / m1;
+         if(loteM < lote)
+           {
+            Print("Headshot EA: margem limita o lote. Pedido ", DoubleToString(lote, dg),
+                  " (margem ", DoubleToString(lote * m1, 2), "), permitido ",
+                  DoubleToString(loteM, dg), " (", DoubleToString(InpMargemMaxPct, 0),
+                  "% de ", DoubleToString(livre, 2), " livres). O risco dessa entrada ",
+                  "fica abaixo do que você pediu.");
+            lote = loteM;
+           }
+        }
+      else if(!gAvisouMargem)
+        {
+         gAvisouMargem = true;
+         Print("Headshot EA: a corretora não informa a margem do símbolo. ",
+               "A trava de margem fica desligada nesta conta.");
+        }
+     }
+
    //--- o 1e-9 evita que 0.27 vire 0.26 por causa de arredondamento binário
    lote = MathFloor(lote / step + 1e-9) * step;
    if(lote < vmin)
@@ -398,7 +452,8 @@ double CalcularLote(const int dir, const double preco, const double stop)
                ") está abaixo do mínimo da corretora (", DoubleToString(vmin, dg),
                "). Entrada ignorada.");
       else
-         Print("Headshot EA: lote mínimo passaria do risco definido. Entrada ignorada.");
+         Print("Headshot EA: lote mínimo passaria do risco ou da margem definidos. ",
+               "Entrada ignorada.");
       return 0.0;
      }
    if(lote > vmax)
