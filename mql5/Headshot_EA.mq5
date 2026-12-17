@@ -73,8 +73,8 @@ input int             InpBufCompra   = 2;                    // Buffer das setas
 input int             InpBufVenda    = 3;                    // Buffer das setas de venda
 
 input group "=== TAMANHO DA POSIÇÃO ==="
-input double          InpRiscoPct        = 1.0;              // Risco por operação (% do saldo)
-input double          InpLoteFixo        = 0.0;              // Lote fixo (0 = calcular pelo risco)
+input double          InpLoteFixo        = 1.0;              // Lote fixo em toda entrada (0 = calcular pelo risco abaixo)
+input double          InpRiscoPct        = 0.0;              // Risco por operação (% do saldo) | só vale com lote fixo = 0
 input double          InpMargemMaxPct    = 20.0;             // Máximo da margem livre numa operação (%) | 0 = sem trava
 input double          InpLoteMax         = 0.0;              // Teto de lote (0 = só o limite da corretora)
 
