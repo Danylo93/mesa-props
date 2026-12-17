@@ -78,6 +78,10 @@ double   gRR  = 2.0;
 int      gIdx = 0;                 // candle que o robô lê: 0 = ao vivo, 1 = fechado
 datetime gBarraOperada = 0;        // candle cujo sinal já foi tratado
 bool     gIniciando    = true;     // ignora um sinal que já estava no gráfico ao ligar
+datetime gBarraTentativa = 0;      // candle das tentativas de envio abaixo
+int      gTentativas     = 0;      // quantas vezes a corretora já recusou esse sinal
+
+#define HS_MAX_TENTATIVAS 5        // depois disso o robô desiste do sinal
 
 //+------------------------------------------------------------------+
 //| Mesmo período de ATR que o indicador usa                         |
@@ -100,10 +104,30 @@ int OnInit()
       Print("Headshot EA: o alvo (vezes o stop) precisa ser maior que zero.");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpMagic == 0)
+     {
+      Print("Headshot EA: o número mágico não pode ser 0. Com 0 o robô trataria ",
+            "as operações abertas na mão como se fossem dele, e fecharia elas.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpDesvio < 0)
+     {
+      Print("Headshot EA: o desvio máximo não pode ser negativo (viraria ",
+            "slippage sem limite nenhum).");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpLoteFixo <= 0.0 && InpRiscoPct <= 0.0)
+     {
+      Print("Headshot EA: defina o risco por operação (%) ou um lote fixo. ",
+            "Do jeito que está, nenhuma entrada teria tamanho.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    gRR  = InpRR;
    gIdx = (InpEntradaInstantanea ? 0 : 1);
-   gBarraOperada = 0;
-   gIniciando    = true;
+   gBarraOperada   = 0;
+   gIniciando      = true;
+   gBarraTentativa = 0;
+   gTentativas     = 0;
 
    hHS = iCustom(_Symbol, _Period, InpNomeIndicador,
                  InpModo, InpPerfil,
@@ -242,7 +266,14 @@ void GerenciarBreakeven()
       if(sl == 0 || tp == 0)
          continue;
 
-      double e    = (tp + gRR * sl) / (1.0 + gRR);
+      //--- entrada do sinal, recuperada de SL e TP
+      double e     = (tp + gRR * sl) / (1.0 + gRR);
+      double risco = MathAbs(e - sl);
+      //--- se ela não bate com o preenchimento real, o RR foi trocado com a
+      //--- posição aberta ou o alvo foi mexido na mão: aí vale o que de fato
+      //--- foi executado, senão o breakeven dispara na hora errada
+      if(risco <= 0.0 || MathAbs(e - abertura) > 0.5 * risco)
+         e = abertura;
       double a1   = 2.0 * e - sl;
       double novo = NormalizeDouble(abertura, _Digits);
 
@@ -287,7 +318,8 @@ double CalcularLote(const int dir, const double preco, const double stop)
    int dg = (int)MathMax(0, MathCeil(-MathLog10(step)));
 
    double lote;
-   if(InpLoteFixo > 0)
+   bool   fixo = (InpLoteFixo > 0);
+   if(fixo)
       lote = InpLoteFixo;
    else
      {
@@ -305,10 +337,16 @@ double CalcularLote(const int dir, const double preco, const double stop)
       lote = riscoDinheiro / perda1;
      }
 
-   lote = MathFloor(lote / step) * step;
+   //--- o 1e-9 evita que 0.27 vire 0.26 por causa de arredondamento binário
+   lote = MathFloor(lote / step + 1e-9) * step;
    if(lote < vmin)
      {
-      Print("Headshot EA: lote mínimo passaria do risco definido. Entrada ignorada.");
+      if(fixo)
+         Print("Headshot EA: o lote fixo (", DoubleToString(InpLoteFixo, dg),
+               ") está abaixo do mínimo da corretora (", DoubleToString(vmin, dg),
+               "). Entrada ignorada.");
+      else
+         Print("Headshot EA: lote mínimo passaria do risco definido. Entrada ignorada.");
       return 0.0;
      }
    if(lote > vmax)
@@ -446,8 +484,23 @@ void OnTick()
       return;
      }
 
+   if(tSinal != gBarraTentativa)                // sinal novo: zera o contador
+     { gBarraTentativa = tSinal; gTentativas = 0; }
+
    int r = AbrirOperacao(sinal, gIdx);
    if(r != HS_TENTAR_DNV)
+     {
       gBarraOperada = tSinal;                   // executado ou recusado: não insiste
+      return;
+     }
+
+   //--- falha de envio: tenta de novo, mas não para sempre
+   gTentativas++;
+   if(gTentativas >= HS_MAX_TENTATIVAS)
+     {
+      Print("Headshot EA: a corretora recusou a ordem ", gTentativas,
+            " vezes. Desisto desse sinal.");
+      gBarraOperada = tSinal;
+     }
   }
 //+------------------------------------------------------------------+

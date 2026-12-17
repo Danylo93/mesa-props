@@ -569,6 +569,125 @@ int main(int argc, char **argv)
     ok(g_shim.pos.size() == 1, "terminou com exatamente uma posicao");
    }
 
+   caso("28) numero magico 0 nao pode ser aceito (confundiria trade manual)");
+   {
+    zerar(); cenarioCompra(); InpMagic = 0;
+    ok(OnInit() == INIT_PARAMETERS_INCORRECT, "magic 0 recusado na inicializacao");
+   }
+
+   caso("28b) robo nao toca em posicao manual nem em outro simbolo");
+   {
+    zerar(); cenarioCompra(); ligar();     // magic valido, o padrao
+    ShimPos manual;                        // aberta na mao: magic 0
+    manual.ticket = 901; manual.type = POSITION_TYPE_BUY; manual.volume = 1.0;
+    manual.open = 100.0; manual.sl = 0.0; manual.tp = 0.0;
+    manual.symbol = "TESTE"; manual.magic = 0;
+    g_shim.pos.push_back(manual);
+
+    ShimPos outro;                         // mesmo magic, outro simbolo
+    outro.ticket = 902; outro.type = POSITION_TYPE_BUY; outro.volume = 1.0;
+    outro.open = 50.0; outro.sl = 0.0; outro.tp = 0.0;
+    outro.symbol = "OUTRO"; outro.magic = InpMagic;
+    g_shim.pos.push_back(outro);
+
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 3, "o robo abriu a dele; as outras duas seguem");
+
+    addBar(101.5, 102, 98, 99.0, 2.0);
+    setLinha(0, 100.0);                    // linha vira contra
+    tickPuro(99.0);
+
+    bool temManual = false, temOutro = false, temRobo = false;
+    for(size_t i = 0; i < g_shim.pos.size(); i++)
+      {
+       if(g_shim.pos[i].ticket == 901) temManual = true;
+       if(g_shim.pos[i].ticket == 902) temOutro  = true;
+       if(g_shim.pos[i].magic == InpMagic && g_shim.pos[i].symbol == "TESTE") temRobo = true;
+      }
+    ok(temManual, "a posicao manual continua aberta");
+    ok(temOutro,  "a posicao de outro simbolo continua aberta");
+    ok(!temRobo,  "so a posicao do proprio robo foi fechada");
+   }
+
+   caso("29) risco 0 sem lote fixo nao pode ser aceito");
+   {
+    zerar(); cenarioCompra(); InpRiscoPct = 0.0; InpLoteFixo = 0.0;
+    ok(OnInit() == INIT_PARAMETERS_INCORRECT, "risco 0 e lote 0 recusados");
+    zerar(); cenarioCompra(); InpRiscoPct = -1.0; InpLoteFixo = 0.0;
+    ok(OnInit() == INIT_PARAMETERS_INCORRECT, "risco negativo recusado");
+    zerar(); cenarioCompra(); InpRiscoPct = 0.0; InpLoteFixo = 0.10;
+    ok(OnInit() == INIT_SUCCEEDED, "risco 0 com lote fixo e valido");
+   }
+
+   caso("30) lote fixo abaixo do minimo da corretora: mensagem propria");
+   {
+    zerar(); cenarioCompra(); InpLoteFixo = 0.005; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "nao operou");
+    ok(contarLog("lote fixo") > 0, "a mensagem fala do lote fixo, nao do risco");
+   }
+
+   caso("31) RR trocado com posicao aberta nao pode antecipar o breakeven");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "entrou com RR 2 (stop 98.40 / alvo 107.70)");
+    InpRR = 4.0; OnInit();                 // usuario troca o parametro no grafico
+    tickPuro(102.12);                      // 1:1 falso que a formula daria com RR 4
+    ok(g_shim.contar("modify") == 0, "nao move o stop antes do 1:1 de verdade");
+    tickPuro(104.60);                      // 1:1 real da posicao
+    ok(g_shim.contar("modify") == 1, "move no 1:1 de verdade");
+    const ShimEvent *m = g_shim.ultimo("modify");
+    if(m) perto(m->sl, 101.50, 1e-9, "stop na abertura real");
+   }
+
+   caso("32) arredondamento do lote nunca perde um step inteiro");
+   {
+    zerar(); cenarioCompra();
+    InpLoteFixo = 0.0; InpRiscoPct = 0.75;
+    int erros = 0, testados = 0; double pior = 0.0;
+    for(int b = 1000; b <= 60000; b += 311)
+       for(int d = 1; d <= 900; d += 7)
+         {
+          g_shim.balance = (double)b;
+          double preco = 100.0, stop = preco - d * 0.01;
+          double risco  = g_shim.balance * InpRiscoPct / 100.0;
+          double perda1 = MathAbs(preco - stop) * g_shim.contrato;
+          double ideal  = risco / perda1;
+          if(ideal < g_shim.volMin || ideal > g_shim.volMax) continue;
+          double esperado = MathFloor(ideal / g_shim.volStep + 1e-9) * g_shim.volStep;
+          double obtido   = CalcularLote(1, preco, stop);
+          testados++;
+          double dif = MathAbs(obtido - esperado);
+          if(dif > 1e-9) { erros++; if(dif > pior) pior = dif; }
+         }
+    std::ostringstream o;
+    o << testados << " combinacoes de saldo e distancia, " << erros << " erradas";
+    ok(erros == 0, o.str());
+    if(erros) perto(pior, 0.0, 1e-9, "maior diferenca encontrada");
+   }
+
+   caso("33) desvio negativo nao pode ser aceito");
+   {
+    zerar(); cenarioCompra(); InpDesvio = -1;
+    ok(OnInit() == INIT_PARAMETERS_INCORRECT, "desvio negativo recusado");
+    zerar(); cenarioCompra(); InpDesvio = 0;
+    ok(OnInit() == INIT_SUCCEEDED, "desvio 0 e valido (preco exato)");
+   }
+
+   caso("34) recusa teimosa da corretora: o robo desiste em vez de insistir sempre");
+   {
+    zerar(); cenarioCompra(); ligar();
+    g_shim.recusarOrdens = true;
+    setSinal(0, 1, 97.0);
+    for(int k = 0; k < 40; k++) tickPuro(101.5);
+    ok(contarLog("falha na ordem") == 5, "parou em 5 tentativas, nao 40");
+    ok(contarLog("Desisto desse sinal") == 1, "avisou que desistiu, uma vez so");
+    g_shim.recusarOrdens = false;
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "nao reabre o sinal que ja foi descartado");
+   }
+
    //--------------------------------------------------------------
    std::printf("\n=============================================\n");
    std::printf("  %d verificacoes, %d falha(s)\n", g_total, g_falhas);
