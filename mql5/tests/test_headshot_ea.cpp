@@ -388,23 +388,33 @@ int main(int argc, char **argv)
     ok(g_shim.contar("open") == 1, "entrou assim que a corretora aceitou");
    }
 
-   caso("17) indicador sem calculo nenhum: robo espera e avisa uma vez");
+   caso("17) BarsCalculated = 0 com buffers legiveis: o robo TEM que operar");
    {
-    zerar(); cenarioCompra(); prepararEA();
-    setSinal(0, 1, 97.0);
+    // era este o bloqueio real: indicador que devolve 0 em OnCalculate,
+    // mas preenche os buffers normalmente
+    zerar(); cenarioCompra(); ligar();
     g_shim.barsCalculadas = 0;
-    tickPuro(101.5); tickPuro(101.5); tickPuro(101.5);
-    ok(g_shim.contar("open") == 0, "nao operou");
-    ok(gIniciando == true, "nem consumiu a trava de partida");
-    ok(contarLog("calculou nada") == 1, "avisou uma vez so, nao a cada tick");
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.contar("open") == 1, "operou mesmo com BarsCalculated = 0");
    }
 
-   caso("17b) indicador que limita o proprio historico nao pode travar o robo");
+   caso("17b) BarsCalculated menor que Bars tambem nao pode travar");
    {
     zerar(); cenarioCompra(); ligar();
-    g_shim.barsCalculadas = 1;             // positivo, porem menor que Bars()
+    g_shim.barsCalculadas = 1;
     setSinal(0, 1, 97.0); tickPuro(101.5);
-    ok(g_shim.contar("open") == 1, "opera com BarsCalculated menor que Bars");
+    ok(g_shim.contar("open") == 1, "operou com BarsCalculated menor que Bars");
+   }
+
+   caso("17c) buffers ilegiveis: avisa uma vez, com o BarsCalculated junto");
+   {
+    zerar(); cenarioCompra(); prepararEA();
+    g_shim.compra.clear();                 // buffer 2 nao existe
+    g_shim.barsCalculadas = 0;
+    tickPuro(101.5); tickPuro(101.5); tickPuro(101.5);
+    ok(contarLog("consegui ler") == 1, "um aviso so");
+    ok(contarLog("BarsCalculated = 0") >= 1, "o aviso diz quanto o indicador calculou");
+    ok(g_shim.contar("open") == 0, "nao operou");
    }
 
    caso("18) distancia minima da corretora bloqueia stop/alvo colados");
@@ -696,15 +706,17 @@ int main(int argc, char **argv)
     ok(g_shim.contar("open") == 0, "nao reabre o sinal que ja foi descartado");
    }
 
-   caso("35) diagnostico roda uma vez e nao atrapalha a operacao");
+   caso("35) diagnostico sai ao ligar e na primeira leitura boa, e para");
    {
     zerar(); g_shim.periodSeconds = 900;
     for(int k = 0; k < 60; k++) addBar(100, 101, 99, 100.0, 2.0);
-    InpDiagnostico = true; ligar();
-    ok(contarLog("diagnostico do indicador") + contarLog("diagn") >= 1, "o relatorio saiu");
+    InpDiagnostico = true; prepararEA();
+    tickPuro(100.0);
+    ok(contarLog("ao ligar") >= 1, "relatorio do primeiro tick");
+    ok(contarLog("primeira leitura boa") >= 1, "relatorio da primeira leitura boa");
     int antes = (int)g_shim.logs.size();
-    tickPuro(100.0); tickPuro(100.0);
-    ok((int)g_shim.logs.size() == antes, "nao repete o relatorio a cada tick");
+    for(int k = 0; k < 10; k++) tickPuro(100.0);
+    ok((int)g_shim.logs.size() == antes, "nao repete em mais 10 ticks");
     setSinal(0, 1, 97.0); tickPuro(100.0);
     ok(g_shim.contar("open") == 1, "opera normalmente depois do diagnostico");
    }

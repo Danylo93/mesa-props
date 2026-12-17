@@ -83,9 +83,9 @@ bool     gIniciando    = true;     // ignora um sinal que já estava no gráfico
 datetime gBarraTentativa = 0;      // candle das tentativas de envio abaixo
 int      gTentativas     = 0;      // quantas vezes a corretora já recusou esse sinal
 
-bool     gAvisouCalculo   = false; // já avisou que o indicador não calculou
-bool     gAvisouLeitura   = false; // já avisou que não consegue ler os buffers
-bool     gDiagnosticoFeito = false;
+bool     gAvisouLeitura    = false; // já avisou que não consegue ler os buffers
+bool     gDiagInicio      = false; // diagnóstico do primeiro tick
+bool     gDiagLeitura     = false; // diagnóstico da primeira leitura boa
 int      gSinaisVistos    = 0;     // contadores do resumo final
 int      gEntradas        = 0;
 double   gDiagBuf[5000];           // área de leitura do diagnóstico
@@ -138,9 +138,9 @@ int OnInit()
    gIniciando      = true;
    gBarraTentativa = 0;
    gTentativas     = 0;
-   gAvisouCalculo    = false;
    gAvisouLeitura    = false;
-   gDiagnosticoFeito = false;
+   gDiagInicio       = false;
+   gDiagLeitura      = false;
    gSinaisVistos     = 0;
    gEntradas         = 0;
 
@@ -461,7 +461,7 @@ int AbrirOperacao(const int dir, const int idx)
 //| Conta o que cada buffer do indicador tem. Serve para descobrir   |
 //| se o indicador está mesmo dando sinal e em quais buffers.        |
 //+------------------------------------------------------------------+
-void Diagnostico()
+void Diagnostico(const string quando)
   {
    int total = Bars(_Symbol, _Period);
    int n = total - 2;
@@ -472,7 +472,7 @@ void Diagnostico()
       return;
      }
 
-   Print("Headshot EA: ===== diagnóstico do indicador =====");
+   Print("Headshot EA: ===== diagnóstico do indicador (", quando, ") =====");
    Print("Headshot EA: candles no gráfico ", total,
          " | calculados pelo indicador ", BarsCalculated(hHS),
          " | lendo os últimos ", n);
@@ -513,25 +513,13 @@ void OnTick()
    //--- 1) stop na entrada quando bate o Alvo 1 (1:1)
    GerenciarBreakeven();
 
-   //--- espera o indicador ter algum cálculo.
-   //--- Não dá para exigir BarsCalculated == Bars: um indicador que limita o
-   //--- próprio histórico nunca alcança esse número e o robô ficaria mudo.
-   int calculados = BarsCalculated(hHS);
-   if(calculados <= 0)
+   //--- Nada de travar por BarsCalculated. Um indicador que devolve 0 em
+   //--- OnCalculate deixa BarsCalculated em 0 para sempre, mesmo rodando e
+   //--- preenchendo os buffers. Quem decide se há dado é o CopyBuffer.
+   if(InpDiagnostico && !gDiagInicio)
      {
-      if(!gAvisouCalculo)
-        {
-         gAvisouCalculo = true;
-         Print("Headshot EA: o indicador ainda não calculou nada (BarsCalculated = ",
-               calculados, "). Se isso não sair do lugar, o Headshot não está rodando.");
-        }
-      return;
-     }
-
-   if(InpDiagnostico && !gDiagnosticoFeito)
-     {
-      gDiagnosticoFeito = true;
-      Diagnostico();
+      gDiagInicio = true;
+      Diagnostico("ao ligar");
      }
 
    double buy[1], sell[1], linha[1];
@@ -542,10 +530,17 @@ void OnTick()
       if(!gAvisouLeitura)
         {
          gAvisouLeitura = true;
-         Print("Headshot EA: não consegui ler os buffers 0, 2 e 3 do indicador. ",
+         Print("Headshot EA: não consegui ler os buffers 0, 2 e 3 do indicador ",
+               "(BarsCalculated = ", BarsCalculated(hHS), "). ",
                "Veja no diagnóstico acima quais buffers têm valor.");
         }
       return;
+     }
+
+   if(InpDiagnostico && !gDiagLeitura)
+     {
+      gDiagLeitura = true;
+      Diagnostico("na primeira leitura boa");
      }
 
    //--- 2) saída quando a linha vira contra (mesma regra que apaga o sinal)
