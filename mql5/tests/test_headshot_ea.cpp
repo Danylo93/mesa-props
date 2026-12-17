@@ -902,6 +902,57 @@ int main(int argc, char **argv)
     ok(gBufLinha == 0 && gBufCompra == 2 && gBufVenda == 3, "seguiu com os inputs");
    }
 
+   caso("47) O CASO REAL: indicador que so marca o candle fechado");
+   {
+    zerar(); cenarioCompra(); ligar();     // InpEntradaInstantanea = true
+    addBar(101.5, 103, 101, 102.0, 2.0);   // candle novo; o do sinal virou shift 1
+    setSinal(1, 1, 97.0);                  // seta no candle FECHADO, nunca no 0
+    tickPuro(102.0);
+    ok(g_shim.contar("open") == 1, "achou a seta no candle fechado e operou");
+    const ShimEvent *e = g_shim.primeiro("open");
+    if(e)
+      {
+       perto(e->sl,  98.40, 1e-9, "stop ancorado no candle do sinal");
+       perto(e->tp, 107.70, 1e-9, "alvo ancorado no candle do sinal");
+       perto(e->price, 102.00, 1e-9, "executado no preco do primeiro tick do candle novo");
+      }
+    ok(contarLog("candle fechado") >= 1, "o log diz onde o indicador marca");
+   }
+
+   caso("48) a mesma seta nao entra duas vezes ao passar do candle 0 para o 1");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.contar("open") == 1, "entrou com a seta no candle ao vivo");
+    ok(contarLog("candle ao vivo") >= 1, "o log identificou o estilo do indicador");
+    addBar(101.5, 103, 101, 102.0, 2.0);   // a MESMA seta agora esta no shift 1
+    tickPuro(102.0); tickPuro(102.5); tickPuro(103.0);
+    ok(g_shim.contar("open") == 1, "nao entrou de novo na mesma seta");
+   }
+
+   caso("49) seta no candle fechado tambem respeita o limite de uma por sinal");
+   {
+    zerar(); cenarioCompra(); ligar();
+    addBar(101.5, 103, 101, 102.0, 2.0);
+    setSinal(1, 1, 97.0);
+    tickPuro(102.0);
+    ok(g_shim.pos.size() == 1, "abriu");
+    tickPuro(98.40);                       // stop da corretora
+    ok(g_shim.contar("sltp") == 1, "stopado");
+    tickPuro(100.0); tickPuro(101.0);      // a seta continua no shift 1
+    ok(g_shim.contar("open") == 1, "nao reabriu no mesmo sinal");
+   }
+
+   caso("50) modo so-fechado ignora a seta do candle ao vivo, como antes");
+   {
+    zerar(); cenarioCompra(); InpEntradaInstantanea = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "ignorou a seta do candle ao vivo");
+    addBar(101.5, 103, 101, 102.0, 2.0);
+    tickPuro(102.0);
+    ok(g_shim.contar("open") == 1, "entrou quando o candle do sinal fechou");
+   }
+
    //--------------------------------------------------------------
    std::printf("\n=============================================\n");
    std::printf("  %d verificacoes, %d falha(s)\n", g_total, g_falhas);

@@ -90,6 +90,7 @@ datetime gBarraTentativa = 0;      // candle das tentativas de envio abaixo
 int      gTentativas     = 0;      // quantas vezes a corretora já recusou esse sinal
 
 bool     gAvisouLeitura    = false; // já avisou que não consegue ler os buffers
+bool     gAvisouOnde      = false; // já disse em que candle o indicador marca
 int      gBufLinha  = HS_BUF_LINHA; // buffers em uso (podem ser descobertos)
 int      gBufCompra = HS_BUF_COMPRA;
 int      gBufVenda  = HS_BUF_VENDA;
@@ -154,6 +155,7 @@ int OnInit()
    gBarraTentativa = 0;
    gTentativas     = 0;
    gAvisouLeitura    = false;
+   gAvisouOnde       = false;
    gDiagInicio       = false;
    gDiagLeitura      = false;
    gBufLinha       = InpBufLinha;
@@ -212,8 +214,8 @@ int OnInit()
          (InpPadroesDoIndicador ? "os padrões dele (nenhum parâmetro passado)."
                                 : "os parâmetros do robô (a ordem precisa bater!)."));
    Print("Headshot EA ligado. Entrada ",
-         (InpEntradaInstantanea ? "no instante do sinal (candle ao vivo)."
-                                : "no fechamento do candle do sinal."));
+         (InpEntradaInstantanea ? "assim que a seta aparecer (candle ao vivo, senão o fechado)."
+                                : "só com a seta no candle fechado."));
    return INIT_SUCCEEDED;
   }
 
@@ -642,10 +644,33 @@ void OnTick()
         }
      }
 
-   double buy[1], sell[1], linha[1];
-   if(CopyBuffer(hHS, gBufCompra, gIdx, 1, buy)   < 1 ||
-      CopyBuffer(hHS, gBufVenda,  gIdx, 1, sell)  < 1 ||
-      CopyBuffer(hHS, gBufLinha,  gIdx, 1, linha) < 1)
+   //--- Procura o sinal no candle ao vivo (0) e, não achando, no candle
+   //--- fechado (1). Indicador que só confirma no fechamento nunca marca o
+   //--- candle 0, e olhar só ali faz o robô não ver sinal nenhum.
+   int    sinal      = 0;
+   int    shiftSinal = -1;
+   double valLinha   = EMPTY_VALUE;
+   int    shiftLinha = -1;
+   bool   leuAlgo    = false;
+
+   for(int k = gIdx; k <= 1; k++)
+     {
+      double b1[1], s1[1], l1[1];
+      if(CopyBuffer(hHS, gBufCompra, k, 1, b1) < 1 ||
+         CopyBuffer(hHS, gBufVenda,  k, 1, s1) < 1 ||
+         CopyBuffer(hHS, gBufLinha,  k, 1, l1) < 1)
+         continue;
+      leuAlgo = true;
+      if(shiftLinha < 0 && l1[0] != EMPTY_VALUE && l1[0] != 0.0)
+        {
+         valLinha   = l1[0];
+         shiftLinha = k;
+        }
+      if(b1[0] != EMPTY_VALUE && b1[0] != 0.0) { sinal =  1; shiftSinal = k; break; }
+      if(s1[0] != EMPTY_VALUE && s1[0] != 0.0) { sinal = -1; shiftSinal = k; break; }
+     }
+
+   if(!leuAlgo)
      {
       if(!gAvisouLeitura)
         {
@@ -665,24 +690,21 @@ void OnTick()
      }
 
    //--- 2) saída quando a linha vira contra (mesma regra que apaga o sinal)
-   if(linha[0] != EMPTY_VALUE && linha[0] != 0.0)
+   if(shiftLinha >= 0)
      {
-      double c = iClose(_Symbol, _Period, gIdx);
+      double c = iClose(_Symbol, _Period, shiftLinha);
       if(c > 0.0)
-         FecharContra(c > linha[0] ? 1 : -1, "a linha virou contra");
+         FecharContra(c > valLinha ? 1 : -1, "a linha virou contra");
      }
 
    //--- 3) sinal do indicador
-   int sinal = 0;
-   if(buy[0]  != EMPTY_VALUE && buy[0]  != 0.0) sinal =  1;
-   if(sell[0] != EMPTY_VALUE && sell[0] != 0.0) sinal = -1;
 
    if(gIniciando)
      {
       gIniciando = false;
       if(sinal != 0)
         {
-         gBarraOperada = iTime(_Symbol, _Period, gIdx);
+         gBarraOperada = iTime(_Symbol, _Period, shiftSinal);
          Print("Headshot EA: já havia sinal no gráfico quando liguei. Esse eu deixo passar.");
         }
      }
@@ -690,7 +712,18 @@ void OnTick()
    if(sinal == 0)
       return;
 
-   datetime tSinal = iTime(_Symbol, _Period, gIdx);
+   if(!gAvisouOnde)
+     {
+      gAvisouOnde = true;
+      if(shiftSinal == 0)
+         Print("Headshot EA: o indicador marca o sinal no candle ao vivo. ",
+               "Entrada no mesmo instante.");
+      else
+         Print("Headshot EA: o indicador só marca o sinal no candle fechado. ",
+               "Entrada no primeiro tick do candle seguinte.");
+     }
+
+   datetime tSinal = iTime(_Symbol, _Period, shiftSinal);
    if(tSinal == gBarraOperada)
       return;                                   // esse sinal já foi tratado
    if(tSinal != gBarraTentativa)
@@ -708,7 +741,7 @@ void OnTick()
    if(tSinal != gBarraTentativa)                // sinal novo: zera o contador
      { gBarraTentativa = tSinal; gTentativas = 0; }
 
-   int r = AbrirOperacao(sinal, gIdx);
+   int r = AbrirOperacao(sinal, shiftSinal);
    if(r == HS_EXECUTADO)
       gEntradas++;
    if(r != HS_TENTAR_DNV)
