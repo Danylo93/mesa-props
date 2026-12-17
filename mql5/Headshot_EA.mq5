@@ -57,7 +57,7 @@ input int             InpAdxPeriodo      = 14;               // Período do ADX
 input bool            InpFiltroTempoMaior= true;             // Confirmar com o tempo maior
 input ENUM_TIMEFRAMES InpTempoMaior      = PERIOD_CURRENT;   // Tempo maior (Atual = automático)
 input int             InpEmaTempoMaior   = 50;               // EMA do tempo maior
-input double          InpRR              = 2.0;              // Alvo final (vezes o stop)
+input double          InpRR              = 1.0;              // Alvo (vezes o stop) | 1.0 = Alvo 1 do indicador, 2.0 = alvo final
 input int             InpBarrasHistorico = 5000;             // Candles de histórico do indicador
 
 input group "=== EXECUÇÃO ==="
@@ -261,6 +261,11 @@ int OnInit()
       ? "LOTE FIXO de " + DoubleToString(InpLoteFixo, 2) + " em toda entrada"
       : "risco de " + DoubleToString(InpRiscoPct, 2) + "% do saldo (lote varia)";
    Print("Headshot EA: TAMANHO -> ", tamanho, ".");
+   Print("Headshot EA: ALVO -> ", DoubleToString(InpRR, 2), "x o stop",
+         (InpRR == 1.0 ? " (Alvo 1 do indicador, o primeiro)" : ""), ".");
+   if(InpBreakeven && InpRR <= 1.0)
+      Print("Headshot EA: com o alvo no 1:1 o breakeven não serve para nada - ",
+            "ele subiria o stop no mesmo ponto em que a operação já fecha no alvo.");
    Print("Headshot EA: breakeven no 1:1 ", (InpBreakeven ? "LIGADO" : "desligado"),
          " | saída na virada da linha ", (InpSairNaVirada ? "LIGADA" : "desligada"),
          " | trava de margem ", (InpMargemMaxPct > 0.0

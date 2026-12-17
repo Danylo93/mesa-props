@@ -157,7 +157,7 @@ static void inputsPadrao()
    InpModo               = HS_AUTO;
    InpPerfil             = HS_EQUILIBRADO;
    InpAtrPeriodo         = 10;
-   InpRR                 = 2.0;
+   InpRR                 = 2.0;   // os testes antigos usam o alvo final
    InpEntradaInstantanea = true;
    InpRiscoPct           = 1.0;
    InpLoteFixo           = 0.0;
@@ -1190,6 +1190,32 @@ int main(int argc, char **argv)
     zerar(); cenarioCompra(); InpLoteFixo = 0.0; InpRiscoPct = 1.0; ligar();
     ok(contarLog("risco de 1.00% do saldo") >= 1, "anunciou o risco");
     ok(contarLog("LOTE FIXO") == 0, "nao falou em lote fixo");
+   }
+
+   caso("73) alvo no 1:1 fecha no primeiro alvo do indicador");
+   {
+    zerar(); cenarioCompra(); InpRR = 1.0; InpBreakeven = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    // entrada 101.50, stop 98.40, risco 3.10 -> alvo 1:1 = 104.60
+    perto(g_shim.pos[0].tp, 104.60, 0.01, "alvo no 1:1, nao no 2:1");
+    perto(g_shim.pos[0].sl,  98.40, 0.01, "stop continua o do indicador");
+    ok(contarLog("Alvo 1 do indicador") == 1, "o log diz que e o primeiro alvo");
+    tickPuro(104.60);
+    ok(g_shim.contar("sltp") == 1, "fechou no primeiro alvo");
+   }
+
+   caso("74) alvo no 2:1 continua disponivel");
+   {
+    zerar(); cenarioCompra(); InpRR = 2.0; InpBreakeven = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    perto(g_shim.pos[0].tp, 107.70, 0.01, "alvo final");
+    ok(contarLog("Alvo 1 do indicador") == 0, "nao se anuncia como primeiro alvo");
+   }
+
+   caso("75) breakeven com alvo 1:1 e avisado como inutil");
+   {
+    zerar(); cenarioCompra(); InpRR = 1.0; InpBreakeven = true; ligar();
+    ok(contarLog("não serve para nada") == 1, "avisou a combinacao sem sentido");
    }
 
    //--------------------------------------------------------------
