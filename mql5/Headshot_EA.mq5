@@ -102,6 +102,8 @@ int OnInit()
      }
    gRR  = InpRR;
    gIdx = (InpEntradaInstantanea ? 0 : 1);
+   gBarraOperada = 0;
+   gIniciando    = true;
 
    hHS = iCustom(_Symbol, _Period, InpNomeIndicador,
                  InpModo, InpPerfil,
@@ -151,9 +153,20 @@ void OnDeinit(const int reason)
   }
 
 //+------------------------------------------------------------------+
-//| Distância mínima que a corretora exige em relação ao preço       |
+//| Distância mínima para ENVIAR a ordem: só o stops level.          |
+//| O freeze level não vale aqui, senão uma entrada boa seria        |
+//| recusada à toa.                                                  |
 //+------------------------------------------------------------------+
-double DistanciaMinima()
+double DistanciaMinimaOrdem()
+  {
+   return (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+  }
+
+//+------------------------------------------------------------------+
+//| Distância mínima para MEXER numa posição aberta: aí o freeze      |
+//| level conta, porque é ele que trava a modificação perto do preço. |
+//+------------------------------------------------------------------+
+double DistanciaMinimaAjuste()
   {
    double stops  = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
    double freeze = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL);
@@ -214,7 +227,7 @@ void FecharContra(const int dir, const string motivo)
 //+------------------------------------------------------------------+
 void GerenciarBreakeven()
   {
-   double minDist = DistanciaMinima();
+   double minDist = DistanciaMinimaAjuste();
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
@@ -350,7 +363,7 @@ int AbrirOperacao(const int dir, const int idx)
       return HS_IGNORADO;
      }
 
-   double minDist = DistanciaMinima();
+   double minDist = DistanciaMinimaOrdem();
    if(MathAbs(preco - stop) < minDist || MathAbs(alvo - preco) < minDist)
      {
       Print("Headshot EA: stop ou alvo perto demais do preço para a corretora.");

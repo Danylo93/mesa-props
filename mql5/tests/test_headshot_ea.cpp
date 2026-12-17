@@ -1,0 +1,577 @@
+//+------------------------------------------------------------------+
+//| test_headshot_ea.cpp                                              |
+//| Compila o Headshot_EA.mq5 de verdade (via shim da API do MT5) e   |
+//| roda o robô contra um mercado e uma corretora simulados.          |
+//+------------------------------------------------------------------+
+#include "mql5_shim.h"
+
+Shim g_shim;
+bool g_verbose = false;
+
+#include "ea_gerado.h"          // Headshot_EA.mq5 transformado pelo run_tests.sh
+
+//================ mini framework de teste ==========================
+static int g_total = 0, g_falhas = 0;
+static string g_caso;
+
+static void caso(const string &nome)
+  {
+   g_caso = nome;
+   std::printf("\n  %s\n", nome.c_str());
+  }
+
+static void ok(bool cond, const string &msg)
+  {
+   g_total++;
+   if(cond) { std::printf("    .. ok   %s\n", msg.c_str()); return; }
+   g_falhas++;
+   std::printf("    XX FALHA %s\n", msg.c_str());
+  }
+
+static void perto(double a, double b, double tol, const string &msg)
+  {
+   bool c = MathAbs(a - b) <= tol;
+   std::ostringstream o;
+   o << msg << "  (obtido " << std::fixed << std::setprecision(4) << a
+     << ", esperado " << b << ")";
+   ok(c, o.str());
+  }
+
+static int contarLog(const string &trecho)
+  {
+   int n = 0;
+   for(size_t i = 0; i < g_shim.logs.size(); i++)
+      if(g_shim.logs[i].find(trecho) != string::npos) n++;
+   return n;
+  }
+
+//================ mercado simulado =================================
+static datetime g_relogio = 1000000000LL;
+
+static void addBar(double o, double h, double l, double c, double atr)
+  {
+   ShimBar b; b.t = g_relogio; b.o = o; b.h = h; b.l = l; b.c = c;
+   g_relogio += g_shim.periodSeconds;
+   g_shim.bars.push_back(b);
+   g_shim.atr.push_back(atr);
+   g_shim.linha.push_back(EMPTY_VALUE);
+   g_shim.compra.push_back(EMPTY_VALUE);
+   g_shim.venda.push_back(EMPTY_VALUE);
+   g_shim.bid = c; g_shim.ask = c + g_shim.spread;
+  }
+
+static void setSinal(int shift, int dir, double linha)
+  {
+   int j = g_shim.idx(shift);
+   g_shim.linha[j]  = linha;
+   g_shim.compra[j] = (dir ==  1) ? g_shim.bars[j].l : EMPTY_VALUE;
+   g_shim.venda[j]  = (dir == -1) ? g_shim.bars[j].h : EMPTY_VALUE;
+  }
+
+static void setLinha(int shift, double linha)
+  { g_shim.linha[g_shim.idx(shift)] = linha; }
+
+// executa o stop/alvo da corretora contra o preço do tick
+static void processarSLTP(double preco)
+  {
+   for(int i = (int)g_shim.pos.size() - 1; i >= 0; i--)
+     {
+      ShimPos &p = g_shim.pos[i];
+      bool bateu = false; double saida = 0.0;
+      if(p.type == POSITION_TYPE_BUY)
+        {
+         if(p.sl > 0 && preco <= p.sl) { bateu = true; saida = p.sl; }
+         else if(p.tp > 0 && preco >= p.tp) { bateu = true; saida = p.tp; }
+        }
+      else
+        {
+         if(p.sl > 0 && preco >= p.sl) { bateu = true; saida = p.sl; }
+         else if(p.tp > 0 && preco <= p.tp) { bateu = true; saida = p.tp; }
+        }
+      if(!bateu) continue;
+      ShimEvent e; e.kind = "sltp"; e.type = p.type; e.volume = p.volume;
+      e.price = saida; e.sl = p.sl; e.tp = p.tp; e.ticket = p.ticket;
+      e.bar = g_shim.bar(0).t;
+      g_shim.eventos.push_back(e);
+      g_shim.pos.erase(g_shim.pos.begin() + i);
+      g_shim.selecionada = -1;
+     }
+  }
+
+// tick que NÃO mexe no candle (para asserções exatas)
+static void tickPuro(double preco)
+  {
+   g_shim.bid = preco; g_shim.ask = preco + g_shim.spread;
+   OnTick();
+   processarSLTP(preco);
+  }
+
+// tick que faz o candle 0 andar, como no mercado de verdade
+static void tickVivo(double preco)
+  {
+   ShimBar &b = g_shim.bars.back();
+   b.c = preco; b.h = MathMax(b.h, preco); b.l = MathMin(b.l, preco);
+   tickPuro(preco);
+  }
+
+//================ preparação =======================================
+static void inputsPadrao()
+  {
+   InpNomeIndicador      = "Headshot";
+   InpModo               = HS_AUTO;
+   InpPerfil             = HS_EQUILIBRADO;
+   InpAtrPeriodo         = 10;
+   InpRR                 = 2.0;
+   InpEntradaInstantanea = true;
+   InpRiscoPct           = 1.0;
+   InpLoteFixo           = 0.0;
+   InpMagic              = 20261112;
+   InpDesvio             = 30;
+  }
+
+static bool prepararEA()
+  {
+   int r = OnInit();
+   return r == INIT_SUCCEEDED;
+  }
+
+// liga o EA e gasta a trava de partida com um tick sem seta nenhuma,
+// que e o estado normal do robo depois de alguns segundos no grafico
+static bool ligar()
+  {
+   if(!prepararEA()) return false;
+   tickPuro(g_shim.bar(0).c);
+   return true;
+  }
+
+static void zerar()
+  {
+   g_shim.reset();
+   g_relogio = 1000000000LL;
+   inputsPadrao();
+  }
+
+//================ cenário base =====================================
+// candle 1: 100 / 101 / 99 / 100
+// candle 0: 100 / 102 / 99.5 / 101.5   ATR = 2.0
+// compra: stop = min(99.5, 99) - 0.3*2 = 98.40 ; entrada 101.50 ; risco 3.10
+//         alvo = 101.50 + 3.10*2 = 107.70 ; A1 = 104.60
+static void cenarioCompra()
+  {
+   addBar(100, 101,  99.0, 100.0, 2.0);
+   addBar(100, 102,  99.5, 101.5, 2.0);
+  }
+
+//===================================================================
+int main(int argc, char **argv)
+  {
+   g_verbose = (argc > 1 && string(argv[1]) == "-v");
+   std::printf("Headshot EA - testes de logica (shim do MT5)\n");
+
+   //--------------------------------------------------------------
+   caso("1) OnInit recusa alvo (RR) menor ou igual a zero");
+   {
+    zerar(); cenarioCompra(); InpRR = 0.0;
+    ok(OnInit() == INIT_PARAMETERS_INCORRECT, "RR = 0 nao inicializa");
+    InpRR = -1.0;
+    ok(OnInit() == INIT_PARAMETERS_INCORRECT, "RR negativo nao inicializa");
+   }
+
+   caso("2) OnInit falha se o indicador nao existe");
+   {
+    zerar(); cenarioCompra(); InpNomeIndicador = "NaoExiste";
+    ok(OnInit() == INIT_FAILED, "nome errado -> INIT_FAILED");
+    ok(contarLog("nao achei o indicador") + contarLog("achei o indicador") > 0,
+       "avisa no log que nao achou o indicador");
+   }
+
+   caso("3) periodo do ATR acompanha o timeframe, como no indicador");
+   {
+    zerar(); g_shim.periodSeconds = 300;   cenarioCompra(); prepararEA();
+    ok(g_shim.atrPeriodoPedido == 10, "M5 -> ATR 10");
+    zerar(); g_shim.periodSeconds = 3600;  cenarioCompra(); prepararEA();
+    ok(g_shim.atrPeriodoPedido == 14, "H1 -> ATR 14");
+    zerar(); g_shim.periodSeconds = 86400; cenarioCompra(); prepararEA();
+    ok(g_shim.atrPeriodoPedido == 21, "D1 -> ATR 21");
+    zerar(); cenarioCompra(); InpModo = HS_CUSTOM; InpAtrPeriodo = 7; prepararEA();
+    ok(g_shim.atrPeriodoPedido == 7, "Personalizado -> ATR do usuario");
+   }
+
+   caso("4) sinal que ja estava no grafico ao ligar e ignorado");
+   {
+    zerar(); cenarioCompra(); prepararEA();
+    setSinal(0, 1, 97.0);
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "nao entra no sinal que ja existia");
+    ok(gIniciando == false, "a trava de partida foi consumida");
+    ok(gBarraOperada == g_shim.bar(0).t, "o candle do sinal fica marcado");
+    ok(contarLog("ja havia sinal no grafico") + contarLog("havia sinal no gr") > 0,
+       "registra no log que deixou passar");
+   }
+
+   caso("5) entra no instante em que a seta aparece, com os niveis do indicador");
+   {
+    zerar(); cenarioCompra(); ligar();
+    tickPuro(101.5);                       // sem seta: nada acontece
+    ok(g_shim.contar("open") == 0, "sem seta nao opera");
+    setSinal(0, 1, 97.0);                  // a seta aparece agora
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 1, "entrou no mesmo tick da seta");
+    const ShimEvent *e = g_shim.primeiro("open");
+    if(e)
+      {
+       ok(e->type == POSITION_TYPE_BUY, "entrou comprado");
+       perto(e->price, 101.50, 1e-9, "preco de entrada = ask do tick");
+       perto(e->sl,     98.40, 1e-9, "stop = min(low0,low1) - 0.3*ATR");
+       perto(e->tp,    107.70, 1e-9, "alvo = entrada + risco * RR");
+       perto(e->volume,  0.32, 1e-9, "lote pelo risco de 1%");
+      }
+   }
+
+   caso("6) a formula do breakeven recupera a entrada do sinal");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    const ShimEvent *e = g_shim.primeiro("open");
+    if(e)
+      {
+       double rr = InpRR;
+       double rec = (e->tp + rr * e->sl) / (1.0 + rr);
+       double a1  = 2.0 * rec - e->sl;
+       perto(rec, 101.50, 1e-9, "e = (TP + RR*SL)/(1+RR) devolve a entrada");
+       perto(a1,  104.60, 1e-9, "A1 = 2e - SL e exatamente o 1:1");
+       perto(a1 - rec, rec - e->sl, 1e-9, "A1 fica a 1 risco da entrada");
+      }
+   }
+
+   caso("7) no Alvo 1 o stop vai para o preco de abertura");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    tickPuro(104.59);
+    ok(g_shim.contar("modify") == 0, "um tick antes do 1:1 nao mexe no stop");
+    tickPuro(104.60);
+    ok(g_shim.contar("modify") == 1, "ao tocar o 1:1 move o stop");
+    const ShimEvent *m = g_shim.ultimo("modify");
+    if(m)
+      {
+       perto(m->sl, 101.50, 1e-9, "stop foi para o preco de abertura");
+       perto(m->tp, 107.70, 1e-9, "alvo final nao mudou");
+      }
+    tickPuro(105.00); tickPuro(106.00);
+    ok(g_shim.contar("modify") == 1, "nao fica remexendo no stop depois");
+   }
+
+   caso("8) nao reentra no mesmo candle depois de bater o stop");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "posicao aberta");
+    tickPuro(98.40);                       // stop da corretora
+    ok(g_shim.contar("sltp") == 1, "stop executado");
+    ok(g_shim.pos.size() == 0, "ficou zerado");
+    tickPuro(100.0); tickPuro(101.0);      // a seta continua no candle 0
+    ok(g_shim.contar("open") == 1, "nao abriu de novo no mesmo candle");
+   }
+
+   caso("9) sinal contrario vira a mao");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1 && g_shim.pos[0].type == POSITION_TYPE_BUY, "comprado");
+    addBar(101.5, 102, 95, 96.0, 2.0);     // candle novo, virada
+    setSinal(0, -1, 99.0);                 // seta de venda, linha acima do preco
+    tickPuro(96.0);
+    ok(g_shim.contar("close") >= 1, "fechou a compra");
+    ok(g_shim.pos.size() == 1 && g_shim.pos[0].type == POSITION_TYPE_SELL,
+       "abriu a venda no mesmo tick");
+    ok(g_shim.contar("open") == 2, "exatamente duas entradas no total");
+   }
+
+   caso("10) fecha quando a linha vira contra, mesmo sem seta");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "comprado");
+    addBar(101.5, 102, 98, 99.0, 2.0);
+    setLinha(0, 100.0);                    // linha acima do fechamento = baixa
+    tickPuro(99.0);
+    ok(g_shim.pos.size() == 0, "posicao fechada pela virada da linha");
+    ok(contarLog("linha virou") > 0, "registra o motivo no log");
+    ok(g_shim.contar("open") == 1, "nao abriu nada novo (nao havia seta)");
+   }
+
+   caso("11) tamanho do lote respeita o risco em dinheiro");
+   {
+    // ATR 10 obriga o piso: stop = entrada - ATR = 90, risco = 10.00 exato
+    zerar();
+    addBar(100, 101, 99, 100.0, 10.0);
+    addBar(100, 101, 99, 100.0, 10.0);
+    ligar();
+    setSinal(0, 1, 97.0); tickPuro(100.0);
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0, "entrou");
+    if(e)
+      {
+       perto(e->sl, 90.00, 1e-9, "stop no piso do ATR (entrada - ATR)");
+       perto(e->tp, 120.00, 1e-9, "alvo a 2x o risco");
+       perto(e->volume, 0.10, 1e-9, "1% de 10000 com risco de 10.00 -> 0.10 lote");
+       double perda = MathAbs(e->price - e->sl) * e->volume * g_shim.contrato;
+       perto(perda, 100.00, 1e-6, "perda no stop = 1% do saldo");
+      }
+   }
+
+   caso("12) lote fixo tem prioridade sobre o risco");
+   {
+    zerar(); cenarioCompra(); InpLoteFixo = 0.55; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0 && MathAbs(e->volume - 0.55) < 1e-9, "usou o lote fixo");
+   }
+
+   caso("13) lote minimo acima do risco cancela a entrada");
+   {
+    zerar();
+    addBar(100, 101, 99, 100.0, 10.0);
+    addBar(100, 101, 99, 100.0, 10.0);
+    g_shim.volMin = 1.0;                   // minimo 1.0 contra os 0.10 calculados
+    ligar();
+    setSinal(0, 1, 97.0); tickPuro(100.0);
+    ok(g_shim.contar("open") == 0, "nao operou");
+    ok(contarLog("lote minimo") + contarLog("lote m") > 0, "explicou no log");
+    tickPuro(100.0);
+    ok(g_shim.contar("open") == 0, "e nao fica tentando no mesmo candle");
+   }
+
+   caso("14) modo candle fechado: espera o candle do sinal terminar");
+   {
+    zerar(); cenarioCompra(); InpEntradaInstantanea = false; ligar();
+    setSinal(0, 1, 97.0);                  // seta no candle ao vivo
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "ignora a seta do candle ao vivo");
+    addBar(101.5, 103, 101, 102.0, 2.0);   // o candle do sinal virou o candle 1
+    tickPuro(102.0);
+    ok(g_shim.contar("open") == 1, "entra quando o candle do sinal fecha");
+    const ShimEvent *e = g_shim.primeiro("open");
+    if(e)
+      {
+       perto(e->sl,  98.40, 1e-9, "niveis continuam ancorados no candle do sinal");
+       perto(e->tp, 107.70, 1e-9, "alvo ancorado no candle do sinal");
+       perto(e->price, 102.00, 1e-9, "execucao sai no preco de agora, nao no do sinal");
+      }
+   }
+
+   caso("15) preco ja fora da faixa do sinal: ignora e nao insiste");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0);
+    tickPuro(130.0);                       // ja passou do alvo (107.70)
+    ok(g_shim.contar("open") == 0, "nao entrou");
+    ok(contarLog("fora da faixa") == 1, "avisou uma vez");
+    tickPuro(130.0); tickPuro(131.0);
+    ok(contarLog("fora da faixa") == 1, "nao repete o aviso a cada tick");
+   }
+
+   caso("16) falha de envio da ordem: tenta de novo no proximo tick");
+   {
+    zerar(); cenarioCompra(); ligar();
+    g_shim.recusarOrdens = true;
+    setSinal(0, 1, 97.0);
+    tickPuro(101.5);
+    ok(contarLog("falha na ordem") == 1, "primeira tentativa falhou");
+    tickPuro(101.5);
+    ok(contarLog("falha na ordem") == 2, "tentou de novo");
+    g_shim.recusarOrdens = false;
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 1, "entrou assim que a corretora aceitou");
+   }
+
+   caso("17) indicador ainda calculando: robo nao faz nada");
+   {
+    zerar(); cenarioCompra(); prepararEA();
+    setSinal(0, 1, 97.0);
+    g_shim.barsCalculadas = 1;             // menos que Bars()
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "nao operou com o indicador incompleto");
+    ok(gIniciando == true, "nem consumiu a trava de partida");
+    g_shim.barsCalculadas = -1;
+    tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "o sinal que ja existia segue ignorado");
+   }
+
+   caso("18) distancia minima da corretora bloqueia stop/alvo colados");
+   {
+    zerar(); cenarioCompra();
+    g_shim.stopsLevel = 2000;              // 2000 pontos * 0.01 = 20.00
+    ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5); // risco de 3.10 < 20.00
+    ok(g_shim.contar("open") == 0, "nao mandou ordem invalida");
+    ok(contarLog("perto demais") > 0, "explicou no log");
+   }
+
+   caso("19) nao empilha posicao no mesmo sentido");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "uma posicao");
+    addBar(101.5, 104, 101, 103.0, 2.0);
+    setSinal(0, 1, 99.0);                  // nova seta de compra
+    tickPuro(103.0);
+    ok(g_shim.contar("open") == 1, "nao abriu a segunda compra");
+    ok(g_shim.pos.size() == 1, "continua com uma so");
+   }
+
+   caso("20) venda: espelho exato da compra");
+   {
+    zerar();
+    addBar(100, 101.0, 99, 100.0, 2.0);
+    addBar(100, 100.5, 98, 98.5,  2.0);    // stop = max(100.5,101) + 0.6 = 101.60
+    ligar();
+    setSinal(0, -1, 104.0); tickPuro(98.5);
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0, "entrou");
+    if(e)
+      {
+       ok(e->type == POSITION_TYPE_SELL, "entrou vendido");
+       perto(e->sl, 101.60, 1e-9, "stop = max(high0,high1) + 0.3*ATR");
+       perto(e->tp,  92.30, 1e-9, "alvo = entrada - risco*RR");
+       double rr  = InpRR;
+       double rec = (e->tp + rr * e->sl) / (1.0 + rr);
+       perto(rec, 98.50, 1e-9, "a formula do breakeven tambem serve na venda");
+      }
+    // breakeven na venda
+    tickPuro(95.40);                        // A1 = 98.50 - 3.10
+    ok(g_shim.contar("modify") == 1, "stop na entrada no 1:1 vendido");
+    const ShimEvent *m = g_shim.ultimo("modify");
+    if(m) perto(m->sl, 98.50, 1e-9, "stop foi para a abertura da venda");
+   }
+
+   caso("21) candle andando de verdade: seta no meio do candle");
+   {
+    zerar();
+    addBar(100, 101, 99, 100.0, 2.0);
+    addBar(100, 100, 100, 100.0, 2.0);     // candle 0 comecando
+    ligar();
+    tickVivo(100.2); tickVivo(100.6);
+    ok(g_shim.contar("open") == 0, "ainda sem seta");
+    setSinal(0, 1, 98.0);
+    tickVivo(101.0);
+    ok(g_shim.contar("open") == 1, "entrou no tick em que a seta nasceu");
+    const ShimEvent *e = g_shim.primeiro("open");
+    if(e)
+      {
+       // candle 0 nesse momento: high 101.0, low 99? nao: low = 100 (abriu em 100)
+       // stop = min(low0=100, low1=99) - 0.6 = 98.40 ; entrada 101.00
+       perto(e->price, 101.00, 1e-9, "entrada no preco do tick");
+       perto(e->sl,     98.40, 1e-9, "stop com os lows ate o momento da seta");
+       perto(e->tp,    106.20, 1e-9, "alvo = 101.00 + 2.60*2");
+      }
+   }
+
+   caso("22) slippage: o breakeven protege o preenchimento real, nao o do sinal");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0);
+    tickPuro(102.0);                       // executa 0.50 acima do fechamento do sinal
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0, "entrou");
+    if(e)
+      {
+       perto(e->price, 102.00, 1e-9, "preenchimento real acima da entrada do sinal");
+       perto(e->sl,     98.40, 1e-9, "stop continua o do indicador");
+       perto(e->tp,    107.70, 1e-9, "alvo continua o do indicador");
+      }
+    tickPuro(104.60);                      // A1 do sinal
+    ok(g_shim.contar("modify") == 1, "breakeven disparou no 1:1 do sinal");
+    const ShimEvent *m = g_shim.ultimo("modify");
+    if(m) perto(m->sl, 102.00, 1e-9, "stop foi para o preenchimento real, nao para 101.50");
+   }
+
+   caso("23) alvo menor que o stop (RR < 1): o alvo chega antes do breakeven");
+   {
+    zerar(); cenarioCompra(); InpRR = 0.5; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0, "entrou");
+    if(e)
+      {
+       perto(e->tp, 103.05, 1e-9, "alvo = entrada + risco*0.5");
+       double rec = (e->tp + 0.5 * e->sl) / 1.5;
+       perto(rec, 101.50, 1e-9, "a formula do breakeven ainda devolve a entrada");
+       perto(2.0 * rec - e->sl, 104.60, 1e-9, "A1 fica alem do alvo final");
+      }
+    tickPuro(103.05);
+    ok(g_shim.contar("sltp") == 1, "fechou no alvo");
+    ok(g_shim.contar("modify") == 0, "nunca chegou a mover o stop");
+   }
+
+   caso("24) freeze level grande: o robo nem tenta mover o stop");
+   {
+    zerar(); cenarioCompra(); ligar();
+    g_shim.freezeLevel = 1000;             // 1000 pontos * 0.01 = 10.00
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.pos.size() == 1, "entrou");
+    tickPuro(104.60);
+    ok(g_shim.contar("modify") == 0, "nao mandou modificacao que seria recusada");
+    ok(g_shim.pos.size() == 1 && MathAbs(g_shim.pos[0].sl - 98.40) < 1e-9,
+       "stop original preservado");
+   }
+
+   caso("25) corretora recusa a modificacao: o robo avisa no log");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    g_shim.recusarModificacao = true;
+    tickPuro(104.60);
+    ok(contarLog("falha ao mover o stop") >= 1, "registrou a falha (nao engoliu)");
+    ok(g_shim.pos.size() == 1 && MathAbs(g_shim.pos[0].sl - 98.40) < 1e-9,
+       "stop continua onde estava");
+    g_shim.recusarModificacao = false;
+    tickPuro(104.60);
+    ok(g_shim.contar("modify") == 1, "move assim que a corretora aceita");
+   }
+
+   caso("26) com spread: compra no ask, breakeven conferido no bid");
+   {
+    zerar(); cenarioCompra(); g_shim.spread = 0.10; ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);  // bid 101.50 / ask 101.60
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0, "entrou");
+    if(e)
+      {
+       perto(e->price, 101.60, 1e-9, "entrou no ask");
+       perto(e->volume,  0.31, 1e-9, "lote recalculado com o risco real do ask");
+       double perda = MathAbs(e->price - e->sl) * e->volume * g_shim.contrato;
+       ok(perda <= 100.0 + 1e-9, "risco no stop nao passa de 1% do saldo");
+      }
+    tickPuro(104.60);
+    const ShimEvent *m = g_shim.ultimo("modify");
+    ok(m != 0, "breakeven disparou");
+    if(m) perto(m->sl, 101.60, 1e-9, "stop no ask de entrada");
+   }
+
+   caso("27) sequencia de varios candles: nunca empilha, nunca pula sinal");
+   {
+    zerar(); cenarioCompra(); ligar();
+    int dir = 1;
+    double preco = 101.5;
+    for(int k = 0; k < 6; k++)
+      {
+       addBar(preco, preco + 2.0, preco - 2.0, preco, 2.0);
+       setSinal(0, dir, dir == 1 ? preco - 4.0 : preco + 4.0);
+       tickPuro(preco);
+       ok(g_shim.pos.size() == 1, "exatamente uma posicao aberta");
+       ok(g_shim.contar("open") == k + 1, "cada candle gerou exatamente uma entrada");
+       dir = -dir;
+       preco += (dir == 1 ? -1.0 : 1.0);
+      }
+    ok(g_shim.contar("open") == 6, "6 entradas, uma por candle de sinal");
+    ok(g_shim.pos.size() == 1, "terminou com exatamente uma posicao");
+   }
+
+   //--------------------------------------------------------------
+   std::printf("\n=============================================\n");
+   std::printf("  %d verificacoes, %d falha(s)\n", g_total, g_falhas);
+   std::printf("=============================================\n");
+   return g_falhas == 0 ? 0 : 1;
+  }
