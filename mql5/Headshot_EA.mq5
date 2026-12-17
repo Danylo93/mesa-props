@@ -62,6 +62,8 @@ input double          InpRR              = 1.0;              // Alvo (vezes o st
 input int             InpBarrasHistorico = 5000;             // Candles de histórico do indicador
 
 input group "=== EXECUÇÃO ==="
+input bool            InpEntrarNoPrecoDoSinal = true;        // Entrar no preço que o indicador pede (espera o preço voltar)
+input int             InpCandlesEspera        = 3;           // Candles de espera por esse preço antes de desistir
 input bool            InpEntradaInstantanea = true;          // Entrar no instante em que a seta aparece (false = esperar o candle fechar)
 input bool            InpBreakeven          = false;         // Subir o stop para a entrada no Alvo 1 (1:1) | desligado = só o stop e o alvo do indicador
 input bool            InpSairNaVirada       = false;         // Fechar quando a linha virar contra (o indicador NÃO tem essa regra)
@@ -88,6 +90,14 @@ CTrade   trade;
 int      hHS  = INVALID_HANDLE;
 int      hAtr = INVALID_HANDLE;
 double   gRR  = 2.0;
+//--- sinal esperando o preço que o indicador pede
+int      gEspDir     = 0;          // 0 = nada esperando
+double   gEspEntrada = 0.0, gEspStop = 0.0, gEspAlvo = 0.0;
+datetime gEspBarra   = 0;          // candle em que o sinal nasceu
+int      gEspCandles = 0;          // candles ja esperados
+datetime gEspUltima  = 0;          // ultimo candle contado
+int      gEspEntrou  = 0, gEspVenceu = 0;   // para o resumo
+
 bool     gBreakeven     = false;   // valem estes, não os inputs: o modo
 bool     gSairNaVirada  = false;   // simples manda neles
 int      gIdx = 0;                 // candle que o robô lê: 0 = ao vivo, 1 = fechado
@@ -195,6 +205,9 @@ int OnInit()
    gAvisouBuffers  = false;
    gSinaisVistos     = 0;
    gEntradas         = 0;
+   gEspDir = 0; gEspEntrada = gEspStop = gEspAlvo = 0.0;
+   gEspBarra = gEspUltima = 0; gEspCandles = 0;
+   gEspEntrou = gEspVenceu = 0;
    gFechouVirada     = 0;
    gFechouContrario  = 0;
    gBreakevens       = 0;
@@ -293,6 +306,8 @@ void OnDeinit(const int reason)
    Print("Headshot EA: breakevens acionados ", gBreakevens,
          " | fechadas na virada da linha ", gFechouVirada,
          " | fechadas por sinal contrário ", gFechouContrario, ".");
+   Print("Headshot EA: esperas atendidas no preço do indicador ", gEspEntrou,
+         " | esperas vencidas sem entrar ", gEspVenceu, ".");
    Print("Headshot EA: as demais saíram no stop ou no alvo do indicador.");
    Print("Headshot EA: tamanho usado -> ", (InpLoteFixo > 0.0
             ? "lote fixo de " + DoubleToString(InpLoteFixo, 2)
@@ -533,6 +548,73 @@ double CalcularLote(const int dir, const double preco, const double stop)
 //| Mesmo cálculo de entrada/stop/alvo do indicador (CalcularNiveis) |
 //| idx = candle do sinal (0 = ao vivo, 1 = fechado)                 |
 //+------------------------------------------------------------------+
+int EnviarOrdem(const int dir, const double preco, const double stop, const double alvo);
+
+//+------------------------------------------------------------------+
+//| Espera o preço voltar ao nível que o indicador pede.             |
+//| Desiste depois de InpCandlesEspera candles.                      |
+//+------------------------------------------------------------------+
+void CancelarEspera(const string motivo)
+  {
+   if(gEspDir == 0)
+      return;
+   Print("Headshot EA: desisti de esperar ", DoubleToString(gEspEntrada, _Digits),
+         " (", motivo, ").");
+   gEspDir = 0;
+   gEspVenceu++;
+  }
+
+void AtenderEspera()
+  {
+   if(gEspDir == 0)
+      return;
+
+   //--- conta os candles que passaram desde o sinal
+   datetime agora = iTime(_Symbol, _Period, 0);
+   if(agora != gEspUltima)
+     {
+      gEspUltima = agora;
+      gEspCandles++;
+      if(gEspCandles > InpCandlesEspera)
+        {
+         CancelarEspera("o preço não voltou em " + IntegerToString(InpCandlesEspera) + " candles");
+         return;
+        }
+     }
+
+   //--- já estou posicionado nessa direção? então a espera perdeu o sentido
+   if(PosicaoNaDirecao(gEspDir))
+     {
+      gEspDir = 0;
+      return;
+     }
+
+   double preco = (gEspDir == 1) ? SymbolInfoDouble(_Symbol, SYMBOL_ASK)
+                                 : SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(preco <= 0.0)
+      return;
+
+   bool chegou = (gEspDir == 1) ? (preco <= gEspEntrada) : (preco >= gEspEntrada);
+   if(!chegou)
+      return;
+
+   //--- o preço chegou. Confere se o sinal ainda vale antes de entrar.
+   if((gEspDir ==  1 && (preco <= gEspStop || preco >= gEspAlvo)) ||
+      (gEspDir == -1 && (preco >= gEspStop || preco <= gEspAlvo)))
+     {
+      CancelarEspera("o preço furou o stop ou o alvo enquanto eu esperava");
+      return;
+     }
+
+   int dir = gEspDir;
+   gEspDir = 0;                       // sai da espera de um jeito ou de outro
+   if(EnviarOrdem(dir, gEspEntrada, gEspStop, gEspAlvo) == HS_EXECUTADO)
+     {
+      gEspEntrou++;
+      gEntradas++;
+     }
+  }
+
 int AbrirOperacao(const int dir, const int idx)
   {
    double atr[1];
@@ -568,6 +650,29 @@ int AbrirOperacao(const int dir, const int idx)
    if(preco <= 0.0)
       return HS_TENTAR_DNV;
 
+   //--- O indicador pede entrada no fechamento do candle do sinal. A mercado
+   //--- o robô paga o preço do momento, que costuma ser pior. Aqui ele espera
+   //--- o preço voltar ao nível pedido, por alguns candles.
+   if(InpEntrarNoPrecoDoSinal)
+     {
+      bool jaBom = (dir == 1) ? (preco <= entrada) : (preco >= entrada);
+      if(!jaBom)
+        {
+         gEspDir     = dir;
+         gEspEntrada = NormalizeDouble(entrada, _Digits);
+         gEspStop    = stop;
+         gEspAlvo    = alvo;
+         gEspBarra   = iTime(_Symbol, _Period, 0);
+         gEspUltima  = gEspBarra;
+         gEspCandles = 0;
+         Print("Headshot EA: ", (dir == 1 ? "COMPRA" : "VENDA"),
+               " esperando o preço do indicador ", DoubleToString(gEspEntrada, _Digits),
+               " (agora ", DoubleToString(preco, _Digits), ").");
+         return HS_IGNORADO;     // sinal tratado: agora é a espera que manda
+        }
+      preco = entrada;           // o preço está melhor que o pedido: usa o pedido
+     }
+
    //--- o preço já passou do stop ou do alvo (gap)
    if((dir ==  1 && (preco <= stop || preco >= alvo)) ||
       (dir == -1 && (preco >= stop || preco <= alvo)))
@@ -583,6 +688,14 @@ int AbrirOperacao(const int dir, const int idx)
       return HS_IGNORADO;
      }
 
+   return EnviarOrdem(dir, preco, stop, alvo);
+  }
+
+//+------------------------------------------------------------------+
+//| Envia a ordem a mercado com os níveis que o indicador desenhou.  |
+//+------------------------------------------------------------------+
+int EnviarOrdem(const int dir, const double preco, const double stop, const double alvo)
+  {
    double lote = CalcularLote(dir, preco, stop);
    if(lote <= 0)
       return HS_IGNORADO;
@@ -738,6 +851,9 @@ void OnTick()
    if(gBreakeven)
       GerenciarBreakeven();
 
+   //--- 1b) sinal esperando o preço que o indicador pede
+   AtenderEspera();
+
    //--- Nada de travar por BarsCalculated. Um indicador que devolve 0 em
    //--- OnCalculate deixa BarsCalculated em 0 para sempre, mesmo rodando e
    //--- preenchendo os buffers. Quem decide se há dado é o CopyBuffer.
@@ -859,6 +975,8 @@ void OnTick()
       gSinaisVistos++;                          // sinal novo, ainda não contado
 
    //--- vira a mão se estiver posicionado do lado errado
+   if(gEspDir != 0 && gEspDir != sinal)
+      CancelarEspera("veio sinal contrário");
    FecharContra(sinal, "sinal contrário");
 
    if(PosicaoNaDirecao(sinal))

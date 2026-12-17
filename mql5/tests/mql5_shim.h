@@ -257,6 +257,11 @@ inline long SymbolInfoInteger(const string &s, int prop)
    return 0;
   }
 
+inline string IntegerToString(long v)
+  {
+   char b[32]; std::snprintf(b, sizeof(b), "%lld", (long long)v); return string(b);
+  }
+
 inline int StringFind(const string &s, const string &sub, int start = 0)
   {
    size_t r = s.find(sub, (size_t)start);

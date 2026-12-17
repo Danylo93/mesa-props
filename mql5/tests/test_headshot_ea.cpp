@@ -149,6 +149,8 @@ static void setSinalEm(int bl, int bc, int bv, int shift, int dir, double linha)
 static void inputsPadrao()
   {
    InpModoSimples        = false;  // os testes controlam cada regra na mao
+   InpEntrarNoPrecoDoSinal = false;  // os testes antigos entram a mercado
+   InpCandlesEspera        = 3;
    InpNomeIndicador      = "Headshot";
    InpPadroesDoIndicador = false;
    InpBufferAuto         = true;
@@ -1254,6 +1256,99 @@ int main(int argc, char **argv)
     ok(prepararEA(), "ligou mesmo com o campo de alvo zerado");
     zerar(); cenarioCompra(); InpModoSimples = false; InpRR = 0.0;
     ok(!prepararEA(), "sem o modo simples, alvo zerado continua recusado");
+   }
+
+   //================================================================
+   // Entrar no preco que o indicador pede
+   //================================================================
+   caso("79) preco pior que o pedido: espera, nao entra a mercado");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = true; InpRR = 1.0; ligar();
+    setSinal(0, 1, 97.0);
+    tickPuro(103.0);                       // bem acima do pedido (101.50)
+    ok(g_shim.pos.empty(), "nao entrou no preco ruim");
+    ok(contarLog("esperando o preço do indicador") == 1, "avisou que esta esperando");
+    tickPuro(102.0);
+    ok(g_shim.pos.empty(), "continua esperando acima do preco");
+    tickPuro(101.50);                      // o preco voltou
+    ok(g_shim.pos.size() == 1, "entrou quando o preco chegou");
+    perto(g_shim.pos[0].sl,  98.40, 0.01, "stop do indicador");
+    perto(g_shim.pos[0].tp, 104.60, 0.01, "alvo 1:1 do indicador");
+   }
+
+   caso("80) preco ja melhor que o pedido: entra na hora");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = true; ligar();
+    setSinal(0, 1, 97.0);
+    tickPuro(100.50);                      // melhor que os 101.50 pedidos
+    ok(g_shim.pos.size() == 1, "entrou sem esperar");
+    ok(contarLog("esperando o preço") == 0, "nao precisou esperar");
+   }
+
+   caso("81) a espera vence depois dos candles combinados");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = true;
+    InpCandlesEspera = 2; ligar();
+    setSinal(0, 1, 97.0); tickPuro(103.0);
+    ok(contarLog("esperando o preço") == 1, "esperando");
+    for(int k = 0; k < 3; k++)
+      { addBar(103, 104, 102.5, 103.5, 2.0); tickPuro(103.5); }
+    ok(contarLog("desisti de esperar") == 1, "desistiu");
+    ok(g_shim.pos.empty(), "nao entrou");
+    tickPuro(101.50);                      // o preco volta tarde demais
+    ok(g_shim.pos.empty(), "nao entra depois de desistir");
+   }
+
+   caso("82) sinal contrario cancela a espera");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = true; ligar();
+    setSinal(0, 1, 97.0); tickPuro(103.0);
+    ok(contarLog("esperando o preço") == 1, "esperando a compra");
+    addBar(103, 104, 102, 102.5, 2.0); setSinal(0, -1, 105.0);
+    tickPuro(102.5);
+    ok(contarLog("veio sinal contrário") == 1, "cancelou a espera");
+   }
+
+   caso("83) venda espera o preco subir ate o pedido");
+   {
+    zerar();
+    addBar(100, 101,  99.0, 100.0, 2.0);
+    addBar(100, 102,  99.5,  98.5, 2.0);   // venda: entrada 98.50
+    g_shim.balance = g_shim.equity = 10000.0;
+    InpEntrarNoPrecoDoSinal = true; ligar();
+    setSinal(0, -1, 101.0);
+    tickPuro(97.0);                        // abaixo do pedido: ruim para vender
+    ok(g_shim.pos.empty(), "nao vendeu barato");
+    ok(contarLog("esperando o preço") == 1, "esperando subir");
+    tickPuro(98.50);
+    ok(g_shim.pos.size() == 1, "vendeu no preco do indicador");
+    ok(g_shim.pos[0].type == POSITION_TYPE_SELL, "e uma venda");
+   }
+
+   caso("84) o preco fura o stop durante a espera: desiste");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = true; ligar();
+    setSinal(0, 1, 97.0); tickPuro(103.0);
+    tickPuro(98.00);                       // passou do stop 98.40 sem parar no 101.50
+    ok(g_shim.pos.empty(), "nao entrou com o sinal ja furado");
+    ok(contarLog("furou o stop") == 1, "explicou por que desistiu");
+   }
+
+   caso("85) o resumo conta esperas atendidas e vencidas");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = true; ligar();
+    setSinal(0, 1, 97.0); tickPuro(103.0); tickPuro(101.50);
+    OnDeinit(0);
+    ok(contarLog("esperas atendidas no preço do indicador 1") == 1, "contou a atendida");
+    ok(contarLog("vencidas sem entrar 0") == 1, "contou as vencidas");
+   }
+
+   caso("86) desligado, entra a mercado como antes");
+   {
+    zerar(); cenarioCompra(); InpEntrarNoPrecoDoSinal = false; ligar();
+    setSinal(0, 1, 97.0); tickPuro(103.0);
+    ok(g_shim.pos.size() == 1, "entrou no preco do momento");
+    ok(contarLog("esperando o preço") == 0, "nao esperou nada");
    }
 
    //--------------------------------------------------------------
