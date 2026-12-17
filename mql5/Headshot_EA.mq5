@@ -64,6 +64,12 @@ input group "=== EXECUÇÃO ==="
 input bool            InpEntradaInstantanea = true;          // Entrar no instante em que a seta aparece (false = esperar o candle fechar)
 input bool            InpDiagnostico        = true;          // Relatar no log o que o indicador está devolvendo
 
+input group "=== BUFFERS DO INDICADOR ==="
+input bool            InpBufferAuto  = true;                 // Descobrir sozinho quais buffers são a linha e as setas
+input int             InpBufLinha    = 0;                    // Buffer da linha (só se Auto estiver desligado)
+input int             InpBufCompra   = 2;                    // Buffer das setas de compra
+input int             InpBufVenda    = 3;                    // Buffer das setas de venda
+
 input group "=== TAMANHO DA POSIÇÃO ==="
 input double          InpRiscoPct        = 1.0;              // Risco por operação (% do saldo)
 input double          InpLoteFixo        = 0.0;              // Lote fixo (0 = calcular pelo risco)
@@ -84,6 +90,11 @@ datetime gBarraTentativa = 0;      // candle das tentativas de envio abaixo
 int      gTentativas     = 0;      // quantas vezes a corretora já recusou esse sinal
 
 bool     gAvisouLeitura    = false; // já avisou que não consegue ler os buffers
+int      gBufLinha  = HS_BUF_LINHA; // buffers em uso (podem ser descobertos)
+int      gBufCompra = HS_BUF_COMPRA;
+int      gBufVenda  = HS_BUF_VENDA;
+bool     gBuffersOk     = false;   // já descobriu os buffers
+datetime gTentouDetectar = 0;      // última barra em que tentou descobrir
 bool     gDiagInicio      = false; // diagnóstico do primeiro tick
 bool     gDiagLeitura     = false; // diagnóstico da primeira leitura boa
 int      gSinaisVistos    = 0;     // contadores do resumo final
@@ -141,6 +152,11 @@ int OnInit()
    gAvisouLeitura    = false;
    gDiagInicio       = false;
    gDiagLeitura      = false;
+   gBufLinha       = InpBufLinha;
+   gBufCompra      = InpBufCompra;
+   gBufVenda       = InpBufVenda;
+   gBuffersOk      = false;
+   gTentouDetectar = 0;
    gSinaisVistos     = 0;
    gEntradas         = 0;
 
@@ -458,6 +474,74 @@ int AbrirOperacao(const int dir, const int idx)
   }
 
 //+------------------------------------------------------------------+
+//| Descobre sozinho quais buffers são a linha e as setas.           |
+//|   linha  = buffer com valor em quase todo candle;                |
+//|   setas  = buffers com valor em poucos candles. A de compra fica |
+//|            abaixo do fechamento, a de venda acima.               |
+//| Devolve false enquanto não dá para concluir nada.                |
+//+------------------------------------------------------------------+
+bool DetectarBuffers()
+  {
+   int total = Bars(_Symbol, _Period);
+   int n = total - 2;
+   if(n > 2000) n = 2000;
+   if(n < 50)
+      return false;
+
+   int cheios[HS_DIAG_BUFFERS], abaixo[HS_DIAG_BUFFERS], acima[HS_DIAG_BUFFERS];
+   for(int b = 0; b < HS_DIAG_BUFFERS; b++)
+     { cheios[b] = 0; abaixo[b] = 0; acima[b] = 0; }
+
+   for(int b = 0; b < HS_DIAG_BUFFERS; b++)
+     {
+      int lidos = CopyBuffer(hHS, b, 1, n, gDiagBuf);
+      if(lidos <= 0)
+         continue;
+      for(int i = 0; i < lidos; i++)
+        {
+         double v = gDiagBuf[i];
+         if(v == EMPTY_VALUE || v == 0.0)
+            continue;
+         cheios[b]++;
+         int    s = lidos - i;                 // índice 0 = candle mais antigo
+         double c = iClose(_Symbol, _Period, s);
+         if(v < c) abaixo[b]++;
+         else      acima[b]++;
+        }
+     }
+
+   //--- a linha é o buffer preenchido na maior parte dos candles
+   int linha = -1, maior = 0;
+   for(int b = 0; b < HS_DIAG_BUFFERS; b++)
+      if(cheios[b] > maior) { maior = cheios[b]; linha = b; }
+   if(linha < 0 || maior < n / 3)
+      return false;
+
+   //--- as setas são os buffers esparsos: compra embaixo, venda em cima
+   int compra = -1, venda = -1;
+   for(int b = 0; b < HS_DIAG_BUFFERS; b++)
+     {
+      if(b == linha || cheios[b] == 0 || cheios[b] > n / 10)
+         continue;
+      if(abaixo[b] >= acima[b])
+        { if(compra < 0 || cheios[b] > cheios[compra]) compra = b; }
+      else
+        { if(venda < 0 || cheios[b] > cheios[venda]) venda = b; }
+     }
+   if(compra < 0 || venda < 0)
+      return false;
+
+   if(linha != gBufLinha || compra != gBufCompra || venda != gBufVenda)
+      Print("Headshot EA: os buffers não eram os esperados. Trocando para ",
+            "linha = ", linha, ", compra = ", compra, ", venda = ", venda, ".");
+   else
+      Print("Headshot EA: buffers confirmados -> linha = ", linha,
+            ", compra = ", compra, ", venda = ", venda, ".");
+   gBufLinha = linha; gBufCompra = compra; gBufVenda = venda;
+   return true;
+  }
+
+//+------------------------------------------------------------------+
 //| Conta o que cada buffer do indicador tem. Serve para descobrir   |
 //| se o indicador está mesmo dando sinal e em quais buffers.        |
 //+------------------------------------------------------------------+
@@ -502,7 +586,8 @@ void Diagnostico(const string quando)
                  " a "    + DoubleToString(maior, _Digits);
       Print("Headshot EA: buffer ", b, " -> ", cheios, " valores em ", lidos, faixa);
      }
-   Print("Headshot EA: o robô usa buffer 0 = linha, 2 = compra, 3 = venda.");
+   Print("Headshot EA: no momento o robô usa linha = ", gBufLinha,
+         ", compra = ", gBufCompra, ", venda = ", gBufVenda, ".");
    Print("Headshot EA: poucos valores nos buffers 2 e 3 = setas. Muitos = linha.");
    Print("Headshot EA: =====================================");
   }
@@ -522,15 +607,28 @@ void OnTick()
       Diagnostico("ao ligar");
      }
 
+   //--- descobre os buffers uma vez por candle, até conseguir.
+   //--- Enquanto não consegue, segue com os números dos inputs.
+   if(InpBufferAuto && !gBuffersOk)
+     {
+      datetime tb = iTime(_Symbol, _Period, 0);
+      if(tb != gTentouDetectar)
+        {
+         gTentouDetectar = tb;
+         gBuffersOk = DetectarBuffers();
+        }
+     }
+
    double buy[1], sell[1], linha[1];
-   if(CopyBuffer(hHS, HS_BUF_COMPRA, gIdx, 1, buy)   < 1 ||
-      CopyBuffer(hHS, HS_BUF_VENDA,  gIdx, 1, sell)  < 1 ||
-      CopyBuffer(hHS, HS_BUF_LINHA,  gIdx, 1, linha) < 1)
+   if(CopyBuffer(hHS, gBufCompra, gIdx, 1, buy)   < 1 ||
+      CopyBuffer(hHS, gBufVenda,  gIdx, 1, sell)  < 1 ||
+      CopyBuffer(hHS, gBufLinha,  gIdx, 1, linha) < 1)
      {
       if(!gAvisouLeitura)
         {
          gAvisouLeitura = true;
-         Print("Headshot EA: não consegui ler os buffers 0, 2 e 3 do indicador ",
+         Print("Headshot EA: não consegui ler os buffers ", gBufLinha, ", ",
+               gBufCompra, " e ", gBufVenda, " do indicador ",
                "(BarsCalculated = ", BarsCalculated(hHS), "). ",
                "Veja no diagnóstico acima quais buffers têm valor.");
         }

@@ -298,9 +298,12 @@ inline int CopyBuffer(int handle, int buf, int inicio, int qtd, double *destino)
      }
    if(!src) return -1;
    int n = (int)src->size();
+   // MQL5: array que nao e serie recebe em ordem direta, indice 0 = mais antigo.
+   // O elemento k corresponde ao shift (inicio + qtd - 1 - k).
    for(int k = 0; k < qtd; k++)
      {
-      int j = n - 1 - (inicio + k);
+      int shift = inicio + qtd - 1 - k;
+      int j = n - 1 - shift;
       if(j < 0 || j >= n) return -1;
       destino[k] = (*src)[j];
      }

@@ -114,11 +114,46 @@ static void tickVivo(double preco)
    tickPuro(preco);
   }
 
+// mercado realista com o indicador espalhado em buffers arbitrarios
+static void mercadoComIndicador(int bl, int bc, int bv, int nb)
+  {
+   g_shim.periodSeconds = 900;
+   g_shim.balance = g_shim.equity = 100000.0;
+   double p = 50000.0;
+   for(int k = 0; k < nb; k++)
+     {
+      double o = p, c = p + ((k % 7) - 3) * 10.0;
+      double h = MathMax(o, c) + 15.0, l = MathMin(o, c) - 15.0;
+      addBar(o, h, l, c, 50.0);
+      p = c;
+     }
+   int n = (int)g_shim.bars.size();
+   for(int b = 0; b < 8; b++) g_shim.bufExtra[b].assign(n, EMPTY_VALUE);
+   for(int i = 0; i < n; i++)
+      g_shim.bufExtra[bl][i] = g_shim.bars[i].l - 100.0;   // linha, todo candle
+   for(int i = 20; i < n - 2; i += 37)
+      g_shim.bufExtra[bc][i] = g_shim.bars[i].l;           // seta de compra: no low
+   for(int i = 35; i < n - 2; i += 41)
+      g_shim.bufExtra[bv][i] = g_shim.bars[i].h;           // seta de venda: no high
+  }
+
+static void setSinalEm(int bl, int bc, int bv, int shift, int dir, double linha)
+  {
+   int j = g_shim.idx(shift);
+   g_shim.bufExtra[bl][j] = linha;
+   g_shim.bufExtra[bc][j] = (dir ==  1) ? g_shim.bars[j].l : EMPTY_VALUE;
+   g_shim.bufExtra[bv][j] = (dir == -1) ? g_shim.bars[j].h : EMPTY_VALUE;
+  }
+
 //================ preparação =======================================
 static void inputsPadrao()
   {
    InpNomeIndicador      = "Headshot";
    InpPadroesDoIndicador = false;
+   InpBufferAuto         = true;
+   InpBufLinha           = 0;
+   InpBufCompra          = 2;
+   InpBufVenda           = 3;
    InpModo               = HS_AUTO;
    InpPerfil             = HS_EQUILIBRADO;
    InpAtrPeriodo         = 10;
@@ -785,9 +820,70 @@ int main(int argc, char **argv)
     prepararEA();
     ok(g_shim.atrPeriodoPedido == 14, "M15 -> ATR 14, nao o 7 do personalizado");
     zerar(); g_shim.periodSeconds = 900; cenarioCompra();
-    InpPadroesDoIndicador = false; InpModo = HS_CUSTOM; InpAtrPeriodo = 7;
+    InpPadroesDoIndicador = false;
+   InpBufferAuto         = true;
+   InpBufLinha           = 0;
+   InpBufCompra          = 2;
+   InpBufVenda           = 3; InpModo = HS_CUSTOM; InpAtrPeriodo = 7;
     prepararEA();
     ok(g_shim.atrPeriodoPedido == 7, "no modo manual o personalizado vale");
+   }
+
+   caso("41) descobre os buffers nos lugares padrao (0, 2, 3)");
+   {
+    zerar(); mercadoComIndicador(0, 2, 3, 300); ligar();
+    ok(gBufLinha == 0 && gBufCompra == 2 && gBufVenda == 3, "linha 0, compra 2, venda 3");
+    ok(contarLog("buffers confirmados") >= 1, "o log confirma, sem alarde");
+   }
+
+   caso("42) setas em buffers fora do padrao: descobre e passa a operar");
+   {
+    zerar(); mercadoComIndicador(0, 1, 2, 300); ligar();
+    ok(gBufLinha == 0 && gBufCompra == 1 && gBufVenda == 2, "achou linha 0, compra 1, venda 2");
+    ok(contarLog("nao eram os esperados") + contarLog("eram os esperados") >= 1,
+       "avisa que trocou");
+    double c = g_shim.bar(0).c;
+    setSinalEm(0, 1, 2, 0, 1, c - 200.0);
+    tickPuro(c);
+    ok(g_shim.contar("open") == 1, "abriu a ordem no sinal");
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0 && e->type == POSITION_TYPE_BUY, "comprado, como manda a seta");
+   }
+
+   caso("43) buffers espalhados (linha 4, compra 6, venda 2)");
+   {
+    zerar(); mercadoComIndicador(4, 6, 2, 300); ligar();
+    ok(gBufLinha == 4,  "linha no 4");
+    ok(gBufCompra == 6, "compra no 6");
+    ok(gBufVenda == 2,  "venda no 2");
+    double c = g_shim.bar(0).c;
+    setSinalEm(4, 6, 2, 0, -1, c + 200.0);
+    tickPuro(c);
+    const ShimEvent *e = g_shim.primeiro("open");
+    ok(e != 0 && e->type == POSITION_TYPE_SELL, "vendido, como manda a seta");
+   }
+
+   caso("44) com Auto desligado, o robo obedece os numeros dos inputs");
+   {
+    zerar(); mercadoComIndicador(0, 1, 2, 300);
+    InpBufferAuto = false;                 // e os inputs apontam para 0, 2, 3
+    prepararEA();
+    double c = g_shim.bar(0).c;
+    tickPuro(c); tickPuro(c);
+    ok(gBufCompra == 2 && gBufVenda == 3, "nao mexeu nos numeros");
+    setSinalEm(0, 1, 2, 0, 1, c - 200.0);
+    tickPuro(c);
+    ok(g_shim.contar("open") == 0, "nao opera, porque esta olhando no lugar errado");
+   }
+
+   caso("45) historico curto: nao chuta buffer e nao quebra");
+   {
+    zerar(); cenarioCompra();              // so 2 candles
+    ligar();
+    ok(gBufLinha == 0 && gBufCompra == 2 && gBufVenda == 3, "mantem os inputs");
+    ok(contarLog("buffers") == 0, "nao anuncia descoberta nenhuma");
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.contar("open") == 1, "e continua operando normalmente");
    }
 
    //--------------------------------------------------------------
