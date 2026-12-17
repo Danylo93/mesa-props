@@ -62,7 +62,7 @@ input int             InpBarrasHistorico = 5000;             // Candles de hist�
 
 input group "=== EXECUÇÃO ==="
 input bool            InpEntradaInstantanea = true;          // Entrar no instante em que a seta aparece (false = esperar o candle fechar)
-input bool            InpBreakeven          = true;          // Subir o stop para a entrada no Alvo 1 (1:1), como o indicador escreve
+input bool            InpBreakeven          = false;         // Subir o stop para a entrada no Alvo 1 (1:1) | desligado = só o stop e o alvo do indicador
 input bool            InpSairNaVirada       = false;         // Fechar quando a linha virar contra (o indicador NÃO tem essa regra)
 input bool            InpDiagnostico        = true;          // Relatar no log o que o indicador está devolvendo
 
