@@ -1175,6 +1175,23 @@ int main(int argc, char **argv)
     ok(contarLog("margin level 1082%") == 1, "margin level junto da entrada");
    }
 
+   caso("71) o log diz qual tamanho de posicao esta valendo");
+   {
+    zerar(); cenarioCompra(); InpLoteFixo = 1.0; InpRiscoPct = 0.0; ligar();
+    ok(contarLog("LOTE FIXO de 1.00") == 1, "anunciou o lote fixo ao ligar");
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    OnDeinit(0);
+    ok(contarLog("lote fixo de 1.00") == 1, "repetiu no resumo final");
+    ok(contarLog("risco de") == 0, "nao falou em risco, que esta desligado");
+   }
+
+   caso("72) com risco ligado o log mostra o risco, nao um lote");
+   {
+    zerar(); cenarioCompra(); InpLoteFixo = 0.0; InpRiscoPct = 1.0; ligar();
+    ok(contarLog("risco de 1.00% do saldo") >= 1, "anunciou o risco");
+    ok(contarLog("LOTE FIXO") == 0, "nao falou em lote fixo");
+   }
+
    //--------------------------------------------------------------
    std::printf("\n=============================================\n");
    std::printf("  %d verificacoes, %d falha(s)\n", g_total, g_falhas);

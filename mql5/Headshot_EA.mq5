@@ -257,6 +257,10 @@ int OnInit()
    Print("Headshot EA: se o stop out da conta estiver acima do margin level ",
          "normal das operações, nenhuma trava de margem evita o encerramento.");
 
+   string tamanho = (InpLoteFixo > 0.0)
+      ? "LOTE FIXO de " + DoubleToString(InpLoteFixo, 2) + " em toda entrada"
+      : "risco de " + DoubleToString(InpRiscoPct, 2) + "% do saldo (lote varia)";
+   Print("Headshot EA: TAMANHO -> ", tamanho, ".");
    Print("Headshot EA: breakeven no 1:1 ", (InpBreakeven ? "LIGADO" : "desligado"),
          " | saída na virada da linha ", (InpSairNaVirada ? "LIGADA" : "desligada"),
          " | trava de margem ", (InpMargemMaxPct > 0.0
@@ -274,6 +278,9 @@ void OnDeinit(const int reason)
          " | fechadas na virada da linha ", gFechouVirada,
          " | fechadas por sinal contrário ", gFechouContrario, ".");
    Print("Headshot EA: as demais saíram no stop ou no alvo do indicador.");
+   Print("Headshot EA: tamanho usado -> ", (InpLoteFixo > 0.0
+            ? "lote fixo de " + DoubleToString(InpLoteFixo, 2)
+            : "risco de " + DoubleToString(InpRiscoPct, 2) + "% do saldo"), ".");
    Print("Headshot EA: configuração -> breakeven ", (InpBreakeven ? "LIGADO" : "desligado"),
          ", saída na virada ", (InpSairNaVirada ? "LIGADA" : "desligada"),
          ", margem ", DoubleToString(InpMargemMaxPct, 0), "%.");
