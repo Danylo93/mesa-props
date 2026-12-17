@@ -61,6 +61,7 @@ input int             InpBarrasHistorico = 5000;             // Candles de hist�
 
 input group "=== EXECUÇÃO ==="
 input bool            InpEntradaInstantanea = true;          // Entrar no instante em que a seta aparece (false = esperar o candle fechar)
+input bool            InpDiagnostico        = true;          // Relatar no log o que o indicador está devolvendo
 
 input group "=== TAMANHO DA POSIÇÃO ==="
 input double          InpRiscoPct        = 1.0;              // Risco por operação (% do saldo)
@@ -81,7 +82,15 @@ bool     gIniciando    = true;     // ignora um sinal que já estava no gráfico
 datetime gBarraTentativa = 0;      // candle das tentativas de envio abaixo
 int      gTentativas     = 0;      // quantas vezes a corretora já recusou esse sinal
 
+bool     gAvisouCalculo   = false; // já avisou que o indicador não calculou
+bool     gAvisouLeitura   = false; // já avisou que não consegue ler os buffers
+bool     gDiagnosticoFeito = false;
+int      gSinaisVistos    = 0;     // contadores do resumo final
+int      gEntradas        = 0;
+double   gDiagBuf[5000];           // área de leitura do diagnóstico
+
 #define HS_MAX_TENTATIVAS 5        // depois disso o robô desiste do sinal
+#define HS_DIAG_BUFFERS   8        // quantos buffers do indicador o diagnóstico varre
 
 //+------------------------------------------------------------------+
 //| Mesmo período de ATR que o indicador usa                         |
@@ -128,6 +137,11 @@ int OnInit()
    gIniciando      = true;
    gBarraTentativa = 0;
    gTentativas     = 0;
+   gAvisouCalculo    = false;
+   gAvisouLeitura    = false;
+   gDiagnosticoFeito = false;
+   gSinaisVistos     = 0;
+   gEntradas         = 0;
 
    hHS = iCustom(_Symbol, _Period, InpNomeIndicador,
                  InpModo, InpPerfil,
@@ -172,6 +186,8 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
+   Print("Headshot EA: fim. Sinais vistos: ", gSinaisVistos,
+         " | entradas: ", gEntradas, ".");
    if(hHS  != INVALID_HANDLE) IndicatorRelease(hHS);
    if(hAtr != INVALID_HANDLE) IndicatorRelease(hAtr);
   }
@@ -430,20 +446,95 @@ int AbrirOperacao(const int dir, const int idx)
   }
 
 //+------------------------------------------------------------------+
+//| Conta o que cada buffer do indicador tem. Serve para descobrir   |
+//| se o indicador está mesmo dando sinal e em quais buffers.        |
+//+------------------------------------------------------------------+
+void Diagnostico()
+  {
+   int total = Bars(_Symbol, _Period);
+   int n = total - 2;
+   if(n > 5000) n = 5000;
+   if(n < 20)
+     {
+      Print("Headshot EA: histórico curto demais para o diagnóstico (", total, " candles).");
+      return;
+     }
+
+   Print("Headshot EA: ===== diagnóstico do indicador =====");
+   Print("Headshot EA: candles no gráfico ", total,
+         " | calculados pelo indicador ", BarsCalculated(hHS),
+         " | lendo os últimos ", n);
+
+   for(int b = 0; b < HS_DIAG_BUFFERS; b++)
+     {
+      int lidos = CopyBuffer(hHS, b, 1, n, gDiagBuf);
+      if(lidos <= 0)
+        {
+         Print("Headshot EA: buffer ", b, " -> não existe (CopyBuffer devolveu ", lidos, ")");
+         continue;
+        }
+      int    cheios = 0;
+      double menor = 0.0, maior = 0.0;
+      for(int i = 0; i < lidos; i++)
+        {
+         double v = gDiagBuf[i];
+         if(v == EMPTY_VALUE || v == 0.0)
+            continue;
+         if(cheios == 0) { menor = v; maior = v; }
+         else            { if(v < menor) menor = v; if(v > maior) maior = v; }
+         cheios++;
+        }
+      string faixa = "";
+      if(cheios > 0)
+         faixa = " | de " + DoubleToString(menor, _Digits) +
+                 " a "    + DoubleToString(maior, _Digits);
+      Print("Headshot EA: buffer ", b, " -> ", cheios, " valores em ", lidos, faixa);
+     }
+   Print("Headshot EA: o robô usa buffer 0 = linha, 2 = compra, 3 = venda.");
+   Print("Headshot EA: poucos valores nos buffers 2 e 3 = setas. Muitos = linha.");
+   Print("Headshot EA: =====================================");
+  }
+
+//+------------------------------------------------------------------+
 void OnTick()
   {
    //--- 1) stop na entrada quando bate o Alvo 1 (1:1)
    GerenciarBreakeven();
 
-   //--- espera o indicador terminar o cálculo
-   if(BarsCalculated(hHS) < Bars(_Symbol, _Period))
+   //--- espera o indicador ter algum cálculo.
+   //--- Não dá para exigir BarsCalculated == Bars: um indicador que limita o
+   //--- próprio histórico nunca alcança esse número e o robô ficaria mudo.
+   int calculados = BarsCalculated(hHS);
+   if(calculados <= 0)
+     {
+      if(!gAvisouCalculo)
+        {
+         gAvisouCalculo = true;
+         Print("Headshot EA: o indicador ainda não calculou nada (BarsCalculated = ",
+               calculados, "). Se isso não sair do lugar, o Headshot não está rodando.");
+        }
       return;
+     }
+
+   if(InpDiagnostico && !gDiagnosticoFeito)
+     {
+      gDiagnosticoFeito = true;
+      Diagnostico();
+     }
 
    double buy[1], sell[1], linha[1];
    if(CopyBuffer(hHS, HS_BUF_COMPRA, gIdx, 1, buy)   < 1 ||
       CopyBuffer(hHS, HS_BUF_VENDA,  gIdx, 1, sell)  < 1 ||
       CopyBuffer(hHS, HS_BUF_LINHA,  gIdx, 1, linha) < 1)
+     {
+      if(!gAvisouLeitura)
+        {
+         gAvisouLeitura = true;
+         Print("Headshot EA: não consegui ler os buffers 0, 2 e 3 do indicador. ",
+               "Veja no diagnóstico acima quais buffers têm valor.");
+        }
       return;
+     }
 
    //--- 2) saída quando a linha vira contra (mesma regra que apaga o sinal)
    if(linha[0] != EMPTY_VALUE && linha[0] != 0.0)
@@ -474,6 +565,8 @@ void OnTick()
    datetime tSinal = iTime(_Symbol, _Period, gIdx);
    if(tSinal == gBarraOperada)
       return;                                   // esse sinal já foi tratado
+   if(tSinal != gBarraTentativa)
+      gSinaisVistos++;                          // sinal novo, ainda não contado
 
    //--- vira a mão se estiver posicionado do lado errado
    FecharContra(sinal, "sinal contrário");
@@ -488,6 +581,8 @@ void OnTick()
      { gBarraTentativa = tSinal; gTentativas = 0; }
 
    int r = AbrirOperacao(sinal, gIdx);
+   if(r == HS_EXECUTADO)
+      gEntradas++;
    if(r != HS_TENTAR_DNV)
      {
       gBarraOperada = tSinal;                   // executado ou recusado: não insiste

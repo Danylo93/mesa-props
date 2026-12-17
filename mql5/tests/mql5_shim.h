@@ -111,6 +111,7 @@ struct Shim
    std::vector<ShimBar> bars;          // cronológico; bars.back() = candle 0
    std::vector<double>  atr;           // alinhado com bars
    std::vector<double>  linha, compra, venda;   // buffers do "Headshot"
+   std::vector<double>  bufExtra[8];   // para simular setas em outros indices
    int    periodSeconds = 300;
    double bid = 0.0, ask = 0.0, spread = 0.0;
    int    barsCalculadas = -1;         // -1 = pronto; >=0 força "não pronto"
@@ -143,6 +144,7 @@ struct Shim
    void reset()
      {
       bars.clear(); atr.clear(); linha.clear(); compra.clear(); venda.clear();
+      for(int k = 0; k < 8; k++) bufExtra[k].clear();
       pos.clear(); eventos.clear(); logs.clear();
       selecionada = -1; proxTicket = 1; barsCalculadas = -1;
       balance = equity = 10000.0; recusarOrdens = false; ultimoRetcode = 0;
@@ -287,7 +289,8 @@ inline int CopyBuffer(int handle, int buf, int inicio, int qtd, double *destino)
    if(handle == HANDLE_ATR && buf == 0) src = &g_shim.atr;
    else if(handle == HANDLE_HS)
      {
-      if(buf == 0) src = &g_shim.linha;
+      if(buf >= 0 && buf < 8 && !g_shim.bufExtra[buf].empty()) src = &g_shim.bufExtra[buf];
+      else if(buf == 0) src = &g_shim.linha;
       else if(buf == 2) src = &g_shim.compra;
       else if(buf == 3) src = &g_shim.venda;
      }

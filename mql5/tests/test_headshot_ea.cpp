@@ -125,6 +125,7 @@ static void inputsPadrao()
    InpEntradaInstantanea = true;
    InpRiscoPct           = 1.0;
    InpLoteFixo           = 0.0;
+   InpDiagnostico        = false;
    InpMagic              = 20261112;
    InpDesvio             = 30;
   }
@@ -386,17 +387,23 @@ int main(int argc, char **argv)
     ok(g_shim.contar("open") == 1, "entrou assim que a corretora aceitou");
    }
 
-   caso("17) indicador ainda calculando: robo nao faz nada");
+   caso("17) indicador sem calculo nenhum: robo espera e avisa uma vez");
    {
     zerar(); cenarioCompra(); prepararEA();
     setSinal(0, 1, 97.0);
-    g_shim.barsCalculadas = 1;             // menos que Bars()
-    tickPuro(101.5);
-    ok(g_shim.contar("open") == 0, "nao operou com o indicador incompleto");
+    g_shim.barsCalculadas = 0;
+    tickPuro(101.5); tickPuro(101.5); tickPuro(101.5);
+    ok(g_shim.contar("open") == 0, "nao operou");
     ok(gIniciando == true, "nem consumiu a trava de partida");
-    g_shim.barsCalculadas = -1;
-    tickPuro(101.5);
-    ok(g_shim.contar("open") == 0, "o sinal que ja existia segue ignorado");
+    ok(contarLog("calculou nada") == 1, "avisou uma vez so, nao a cada tick");
+   }
+
+   caso("17b) indicador que limita o proprio historico nao pode travar o robo");
+   {
+    zerar(); cenarioCompra(); ligar();
+    g_shim.barsCalculadas = 1;             // positivo, porem menor que Bars()
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    ok(g_shim.contar("open") == 1, "opera com BarsCalculated menor que Bars");
    }
 
    caso("18) distancia minima da corretora bloqueia stop/alvo colados");
@@ -686,6 +693,61 @@ int main(int argc, char **argv)
     g_shim.recusarOrdens = false;
     tickPuro(101.5);
     ok(g_shim.contar("open") == 0, "nao reabre o sinal que ja foi descartado");
+   }
+
+   caso("35) diagnostico roda uma vez e nao atrapalha a operacao");
+   {
+    zerar(); g_shim.periodSeconds = 900;
+    for(int k = 0; k < 60; k++) addBar(100, 101, 99, 100.0, 2.0);
+    InpDiagnostico = true; ligar();
+    ok(contarLog("diagnostico do indicador") + contarLog("diagn") >= 1, "o relatorio saiu");
+    int antes = (int)g_shim.logs.size();
+    tickPuro(100.0); tickPuro(100.0);
+    ok((int)g_shim.logs.size() == antes, "nao repete o relatorio a cada tick");
+    setSinal(0, 1, 97.0); tickPuro(100.0);
+    ok(g_shim.contar("open") == 1, "opera normalmente depois do diagnostico");
+   }
+
+   caso("36a) setas em buffer errado, buffers 2 e 3 vazios: so o relatorio denuncia");
+   {
+    zerar(); g_shim.periodSeconds = 900;
+    for(int k = 0; k < 60; k++) addBar(100, 101, 99, 100.0, 2.0);
+    // indicador com as setas nos buffers 1 e 4; 2 e 3 existem, porem vazios
+    g_shim.bufExtra[1].assign(g_shim.bars.size(), EMPTY_VALUE);
+    g_shim.bufExtra[4].assign(g_shim.bars.size(), EMPTY_VALUE);
+    g_shim.bufExtra[1][g_shim.bars.size() - 2] = 99.0;
+    g_shim.bufExtra[4][g_shim.bars.size() - 5] = 101.0;
+    InpDiagnostico = true; prepararEA();
+    tickPuro(100.0); tickPuro(100.0); tickPuro(100.0);
+    ok(g_shim.contar("open") == 0, "nenhuma operacao, como no teste real");
+    ok(contarLog("buffer 1 -> 1 valores") >= 1, "o relatorio aponta a seta no buffer 1");
+    ok(contarLog("buffer 4 -> 1 valores") >= 1, "o relatorio aponta a seta no buffer 4");
+    ok(contarLog("buffer 2 -> 0 valores") >= 1, "e mostra o buffer 2 vazio");
+    ok(contarLog("buffer 3 -> 0 valores") >= 1, "e mostra o buffer 3 vazio");
+    ok(contarLog("consegui ler") == 0, "sem falha de leitura: os buffers existem");
+   }
+
+   caso("36b) buffer que nem existe: o robo avisa, uma vez so");
+   {
+    zerar(); g_shim.periodSeconds = 900;
+    for(int k = 0; k < 60; k++) addBar(100, 101, 99, 100.0, 2.0);
+    g_shim.compra.clear();                 // indicador sem o buffer 2
+    InpDiagnostico = true; prepararEA();
+    tickPuro(100.0); tickPuro(100.0); tickPuro(100.0);
+    ok(contarLog("consegui ler") == 1, "avisou uma vez so");
+    ok(contarLog("buffer 2 -> n") >= 1, "o relatorio diz que o buffer 2 nao existe");
+    ok(g_shim.contar("open") == 0, "nao operou");
+   }
+
+   caso("37) resumo no fim do teste conta sinais e entradas");
+   {
+    zerar(); cenarioCompra(); ligar();
+    setSinal(0, 1, 97.0); tickPuro(101.5);
+    addBar(101.5, 102, 95, 96.0, 2.0);
+    setSinal(0, -1, 99.0); tickPuro(96.0);
+    OnDeinit(0);
+    ok(contarLog("Sinais vistos: 2") >= 1, "contou os 2 sinais");
+    ok(contarLog("entradas: 2") >= 1, "contou as 2 entradas");
    }
 
    //--------------------------------------------------------------
